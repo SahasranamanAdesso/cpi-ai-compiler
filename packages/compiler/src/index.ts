@@ -65,6 +65,7 @@ export { XsltResource } from './model/XsltResource';
 export { ProcessCall } from './model/ProcessCall';
 export { JdbcCall } from './model/JdbcCall';
 export { ProcessDirectCall } from './model/ProcessDirectCall';
+export { HttpCall } from './model/HttpCall';
 export { LocalIntegrationProcess } from './model/LocalIntegrationProcess';
 export { ExceptionSubprocess } from './model/ExceptionSubprocess';
 export { HttpAdapter } from './model/HttpAdapter';

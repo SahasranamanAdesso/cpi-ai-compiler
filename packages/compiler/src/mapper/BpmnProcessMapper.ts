@@ -16,13 +16,14 @@ import { Router } from "../model/Router";
 import { Multicast } from "../model/Multicast";
 import { JdbcCall } from "../model/JdbcCall";
 import { ProcessDirectCall } from "../model/ProcessDirectCall";
+import { HttpCall } from "../model/HttpCall";
 import { LocalIntegrationProcess } from "../model/LocalIntegrationProcess";
 import { IdGenerator } from "../utils/IdGenerator";
 import { ensureUniqueTechnicalName } from "../utils/XmlName";
 
 /**
  * Structural shape shared by every mid-flow adapter-call component
- * (JdbcCall, ProcessDirectCall, and any future one following the same
+ * (JdbcCall, ProcessDirectCall, HttpCall, and any future one following the same
  * pattern): a Component whose `.adapter` carries the messageFlow
  * properties + cmdVariantUri for the companion participant/messageFlow
  * BpmnProcessMapper generates alongside the serviceTask itself.
@@ -126,29 +127,55 @@ export class BpmnProcessMapper {
         collaboration.addProperty("ServerTrace", "false");
         collaboration.addProperty("allowedOrigins", "");
         collaboration.addProperty("accessControlAllowCredentials", "false");
-        collaboration.addProperty("allowedHeaders", "*");
-        collaboration.addProperty("allowedMethods", "GET");
+        // allowedHeaders/allowedMethods are empty in SAP's current default
+        // iFlow configuration (CustomerMasterCAP.zip, Collaboration_1) --
+        // they only take effect when corsEnabled=true, which it is not.
+        collaboration.addProperty("allowedHeaders", "");
+        collaboration.addProperty("allowedMethods", "");
         collaboration.addProperty("cmdVariantUri", "ctype::IFlowVariant/cname::IFlowConfiguration/version::1.2.4");
 
-        // Add HTTPS sender adapter participant
+        const sender = flow.getSender();
+        const receiver = flow.getReceiver();
+
+        // Add sender adapter participant. Its diagram name is the sender
+        // system (e.g. "Postman"), exactly as SAP's editor names the
+        // participant after the adapter's "system" (evidence:
+        // CustomerMasterCAP.zip, Participant_1 name="Postman" paired with
+        // MessageFlow_35736 system=Postman).
         const senderParticipant = new BpmnParticipant(
             "Participant_1",
-            "Sender",
+            sender?.properties?.system || "Sender",
             "EndpointSender"
         );
         senderParticipant.addProperty("enableBasicAuthentication", "false");
         senderParticipant.addProperty("ifl:type", "EndpointSender");
         collaboration.addParticipant(senderParticipant);
 
+        // Map all components up front -- whether the flow-level receiver
+        // participant/messageFlow exist depends on them (see below).
+        const components = flow.getComponents();
+
+        // A flow with no flow-level receiver whose outbound call happens
+        // mid-flow (HttpCall/JdbcCall/ProcessDirectCall) ends in a plain End
+        // event with NO receiver participant or messageFlow (evidence:
+        // CustomerMasterCAP.zip -- EndEvent_2 has no messageFlow; CAP is
+        // reached only via ServiceTask_67 "Request Reply 1"). Emitting the
+        // default HTTP receiver here would add a second, unconfigured
+        // channel SAP flags as invalid.
+        const hasMidFlowAdapterCall = components.some(c => this.isMidFlowAdapterCall(c));
+        const emitFlowLevelReceiver = !!receiver || !hasMidFlowAdapterCall;
+
         // Add receiver adapter participant
         // Note: SAP uses "EndpointRecevier" (typo) - must match exactly
-        const receiverParticipant = new BpmnParticipant(
-            "Participant_2",
-            "Receiver",
-            "EndpointRecevier"
-        );
-        receiverParticipant.addProperty("ifl:type", "EndpointRecevier");
-        collaboration.addParticipant(receiverParticipant);
+        if (emitFlowLevelReceiver) {
+            const receiverParticipant = new BpmnParticipant(
+                "Participant_2",
+                receiver?.properties?.system || "Receiver",
+                "EndpointRecevier"
+            );
+            receiverParticipant.addProperty("ifl:type", "EndpointRecevier");
+            collaboration.addParticipant(receiverParticipant);
+        }
 
         // Add process participant
         const processParticipant = new BpmnParticipant(
@@ -160,18 +187,23 @@ export class BpmnProcessMapper {
         collaboration.addParticipant(processParticipant);
 
         // Add start event
-        const startEvent = new BpmnNode("StartEvent_2", "startEvent", "Start");
+        const startEvent = new BpmnNode("StartEvent_2", "startEvent", flow.startEventName);
+        // Current SAP editor writes the message start event with an
+        // unversioned cmdVariantUri and no componentVersion (evidence:
+        // CustomerMasterCAP.zip StartEvent_35734). The older
+        // ".../version::1.0" form EventWriter falls back to (Agg Test.iflw)
+        // is also accepted, but no longer what SAP itself exports.
+        startEvent.addProperty("cmdVariantUri", "ctype::FlowstepVariant/cname::MessageStartEvent");
         process.nodes.push(startEvent);
 
         // Map all components to BPMN nodes
-        const components = flow.getComponents();
         const nodes = this.componentMapper.mapAll(components);
         nodes.forEach(node => {
             process.nodes.push(node);
         });
 
         // Add end event
-        const endEvent = new BpmnNode("EndEvent_2", "endEvent", "End");
+        const endEvent = new BpmnNode("EndEvent_2", "endEvent", flow.endEventName);
         process.nodes.push(endEvent);
 
         // Map connections to sequence flows
@@ -229,7 +261,6 @@ export class BpmnProcessMapper {
 
         // Message flow from sender to start event
         // Use custom sender adapter if provided, otherwise default HTTPS
-        const sender = flow.getSender();
         const senderChannelName = ensureUniqueTechnicalName(sender ? sender.name : "HTTPS", usedChannelNames);
         const senderMessageFlow = new BpmnMessageFlow(
             "MessageFlow_4",
@@ -276,78 +307,81 @@ export class BpmnProcessMapper {
 
         // Message flow from end event to receiver
         // Use custom receiver adapter if provided, otherwise default HTTP
-        const receiver = flow.getReceiver();
-        const receiverChannelName = ensureUniqueTechnicalName(receiver ? receiver.name : "HTTP", usedChannelNames);
-        const receiverMessageFlow = new BpmnMessageFlow(
-            "MessageFlow_5",
-            receiverChannelName,
-            "EndEvent_2",
-            "Participant_2"
-        );
+        // (skipped entirely when the flow's only outbound calls are
+        // mid-flow -- see emitFlowLevelReceiver above)
+        if (emitFlowLevelReceiver) {
+            const receiverChannelName = ensureUniqueTechnicalName(receiver ? receiver.name : "HTTP", usedChannelNames);
+            const receiverMessageFlow = new BpmnMessageFlow(
+                "MessageFlow_5",
+                receiverChannelName,
+                "EndEvent_2",
+                "Participant_2"
+            );
 
-        if (receiver) {
-            // Use custom receiver configuration
-            const receiverProps = receiver.properties;
-            Object.keys(receiverProps).forEach(key => {
-                receiverMessageFlow.addProperty(key, receiverProps[key]);
-            });
-            // Add cmdVariantUri if adapter has the method
-            if ('getCmdVariantUri' in receiver && typeof receiver.getCmdVariantUri === 'function') {
-                receiverMessageFlow.addProperty("cmdVariantUri", receiver.getCmdVariantUri());
+            if (receiver) {
+                // Use custom receiver configuration
+                const receiverProps = receiver.properties;
+                Object.keys(receiverProps).forEach(key => {
+                    receiverMessageFlow.addProperty(key, receiverProps[key]);
+                });
+                // Add cmdVariantUri if adapter has the method
+                if ('getCmdVariantUri' in receiver && typeof receiver.getCmdVariantUri === 'function') {
+                    receiverMessageFlow.addProperty("cmdVariantUri", receiver.getCmdVariantUri());
+                }
+                receiverMessageFlow.addProperty("direction", "Receiver");
+            } else {
+                // Default HTTP receiver configuration
+                receiverMessageFlow.addProperty("apiName", "");
+                receiverMessageFlow.addProperty("Description", "");
+                receiverMessageFlow.addProperty("methodSourceExpression", "");
+                receiverMessageFlow.addProperty("apiArtifactType", "");
+                receiverMessageFlow.addProperty("providerAuth", "");
+                receiverMessageFlow.addProperty("retryOnExceptionsTable", "");
+                receiverMessageFlow.addProperty("ComponentNS", "sap");
+                receiverMessageFlow.addProperty("privateKeyAlias", "");
+                receiverMessageFlow.addProperty("httpMethod", "POST");
+                receiverMessageFlow.addProperty("apiprovider_location_id", "");
+                receiverMessageFlow.addProperty("allowedResponseHeaders", "*");
+                receiverMessageFlow.addProperty("Name", "HTTP");
+                receiverMessageFlow.addProperty("internetProxyType", "");
+                receiverMessageFlow.addProperty("TransportProtocolVersion", "1.20.1");
+                receiverMessageFlow.addProperty("retryOnException", "false");
+                receiverMessageFlow.addProperty("proxyPort", "");
+                receiverMessageFlow.addProperty("ComponentSWCVName", "external");
+                receiverMessageFlow.addProperty("streaming", "false");
+                receiverMessageFlow.addProperty("enableMPLAttachments", "true");
+                receiverMessageFlow.addProperty("pooledConnectionIdleTimeout", "300000");
+                receiverMessageFlow.addProperty("httpAddressQuery", "");
+                receiverMessageFlow.addProperty("httpRequestTimeout", "60000");
+                receiverMessageFlow.addProperty("ComponentSWCVId", "1.20.1");
+                receiverMessageFlow.addProperty("providerName", "");
+                receiverMessageFlow.addProperty("allowedRequestHeaders", "traceparent");
+                receiverMessageFlow.addProperty("MessageProtocol", "None");
+                receiverMessageFlow.addProperty("direction", "Receiver");
+                receiverMessageFlow.addProperty("ComponentType", "HTTP");
+                receiverMessageFlow.addProperty("httpShouldSendBody", "false");
+                receiverMessageFlow.addProperty("throwExceptionOnFailure", "true");
+                receiverMessageFlow.addProperty("proxyType", "default");
+                receiverMessageFlow.addProperty("componentVersion", "1.20");
+                receiverMessageFlow.addProperty("retryIteration", "1");
+                receiverMessageFlow.addProperty("proxyHost", "");
+                receiverMessageFlow.addProperty("providerUrl", "");
+                receiverMessageFlow.addProperty("retryOnConnectionFailure", "false");
+                receiverMessageFlow.addProperty("system", "Receiver");
+                receiverMessageFlow.addProperty("authenticationMethod", "Client Certificate");
+                receiverMessageFlow.addProperty("locationID", "");
+                receiverMessageFlow.addProperty("retryInterval", "5");
+                receiverMessageFlow.addProperty("TransportProtocol", "HTTP");
+                receiverMessageFlow.addProperty("cmdVariantUri", "ctype::AdapterVariant/cname::sap:HTTP/tp::HTTP/mp::None/direction::Receiver/version::1.20.1");
+                receiverMessageFlow.addProperty("httpErrorResponseCodes", "");
+                receiverMessageFlow.addProperty("credentialName", "");
+                receiverMessageFlow.addProperty("apiDisplayName", "");
+                receiverMessageFlow.addProperty("MessageProtocolVersion", "1.20.1");
+                receiverMessageFlow.addProperty("providerRelativeUrl", "");
+                receiverMessageFlow.addProperty("httpAddressWithoutQuery", "");
             }
-            receiverMessageFlow.addProperty("direction", "Receiver");
-        } else {
-            // Default HTTP receiver configuration
-            receiverMessageFlow.addProperty("apiName", "");
-            receiverMessageFlow.addProperty("Description", "");
-            receiverMessageFlow.addProperty("methodSourceExpression", "");
-            receiverMessageFlow.addProperty("apiArtifactType", "");
-            receiverMessageFlow.addProperty("providerAuth", "");
-            receiverMessageFlow.addProperty("retryOnExceptionsTable", "");
-            receiverMessageFlow.addProperty("ComponentNS", "sap");
-            receiverMessageFlow.addProperty("privateKeyAlias", "");
-            receiverMessageFlow.addProperty("httpMethod", "POST");
-            receiverMessageFlow.addProperty("apiprovider_location_id", "");
-            receiverMessageFlow.addProperty("allowedResponseHeaders", "*");
-            receiverMessageFlow.addProperty("Name", "HTTP");
-            receiverMessageFlow.addProperty("internetProxyType", "");
-            receiverMessageFlow.addProperty("TransportProtocolVersion", "1.20.1");
-            receiverMessageFlow.addProperty("retryOnException", "false");
-            receiverMessageFlow.addProperty("proxyPort", "");
-            receiverMessageFlow.addProperty("ComponentSWCVName", "external");
-            receiverMessageFlow.addProperty("streaming", "false");
-            receiverMessageFlow.addProperty("enableMPLAttachments", "true");
-            receiverMessageFlow.addProperty("pooledConnectionIdleTimeout", "300000");
-            receiverMessageFlow.addProperty("httpAddressQuery", "");
-            receiverMessageFlow.addProperty("httpRequestTimeout", "60000");
-            receiverMessageFlow.addProperty("ComponentSWCVId", "1.20.1");
-            receiverMessageFlow.addProperty("providerName", "");
-            receiverMessageFlow.addProperty("allowedRequestHeaders", "traceparent");
-            receiverMessageFlow.addProperty("MessageProtocol", "None");
-            receiverMessageFlow.addProperty("direction", "Receiver");
-            receiverMessageFlow.addProperty("ComponentType", "HTTP");
-            receiverMessageFlow.addProperty("httpShouldSendBody", "false");
-            receiverMessageFlow.addProperty("throwExceptionOnFailure", "true");
-            receiverMessageFlow.addProperty("proxyType", "default");
-            receiverMessageFlow.addProperty("componentVersion", "1.20");
-            receiverMessageFlow.addProperty("retryIteration", "1");
-            receiverMessageFlow.addProperty("proxyHost", "");
-            receiverMessageFlow.addProperty("providerUrl", "");
-            receiverMessageFlow.addProperty("retryOnConnectionFailure", "false");
-            receiverMessageFlow.addProperty("system", "Receiver");
-            receiverMessageFlow.addProperty("authenticationMethod", "Client Certificate");
-            receiverMessageFlow.addProperty("locationID", "");
-            receiverMessageFlow.addProperty("retryInterval", "5");
-            receiverMessageFlow.addProperty("TransportProtocol", "HTTP");
-            receiverMessageFlow.addProperty("cmdVariantUri", "ctype::AdapterVariant/cname::sap:HTTP/tp::HTTP/mp::None/direction::Receiver/version::1.20.1");
-            receiverMessageFlow.addProperty("httpErrorResponseCodes", "");
-            receiverMessageFlow.addProperty("credentialName", "");
-            receiverMessageFlow.addProperty("apiDisplayName", "");
-            receiverMessageFlow.addProperty("MessageProtocolVersion", "1.20.1");
-            receiverMessageFlow.addProperty("providerRelativeUrl", "");
-            receiverMessageFlow.addProperty("httpAddressWithoutQuery", "");
+            collaboration.addMessageFlow(receiverMessageFlow);
         }
-        collaboration.addMessageFlow(receiverMessageFlow);
 
         // Mid-flow adapter calls (JDBC, Process Direct) each need their own
         // receiver participant + messageFlow, in addition to whatever the
@@ -592,8 +626,22 @@ export class BpmnProcessMapper {
                 this.mapMidFlowAdapterCall(component, "JDBC", "Jdbc", collaboration, usedChannelNames);
             } else if (component instanceof ProcessDirectCall) {
                 this.mapMidFlowAdapterCall(component, "ProcessDirect", "ProcessDirect", collaboration, usedChannelNames);
+            } else if (component instanceof HttpCall) {
+                // Channel name comes from the adapter (defaults to "HTTP",
+                // matching CustomerMasterCAP.zip MessageFlow_71 name="HTTP").
+                this.mapMidFlowAdapterCall(component, component.adapter.name, "Http", collaboration, usedChannelNames, "HTTP");
             }
         });
+    }
+
+    /**
+     * True for components that call an external system mid-flow via their
+     * own receiver participant + messageFlow (see mapMidFlowAdapterCalls()).
+     */
+    private isMidFlowAdapterCall(component: Component): boolean {
+        return component instanceof JdbcCall
+            || component instanceof ProcessDirectCall
+            || component instanceof HttpCall;
     }
 
     /**
@@ -617,13 +665,16 @@ export class BpmnProcessMapper {
      *        adapter type always uses (e.g. "JDBC", "ProcessDirect") when
      *        not customized
      * @param idPrefix - suffix for the "Participant_"/"MessageFlow_" id prefixes
+     * @param adapterType - messageFlow adapter type, when it differs from
+     *        the channel name (e.g. an HttpCall channel renamed by the caller)
      */
     private mapMidFlowAdapterCall(
         component: MidFlowAdapterCall,
         defaultChannelName: string,
         idPrefix: string,
         collaboration: BpmnCollaboration,
-        usedChannelNames: Set<string>
+        usedChannelNames: Set<string>,
+        adapterType: string = defaultChannelName
     ): void {
         const participantId = IdGenerator.next(`Participant_${idPrefix}`);
         const messageFlowId = IdGenerator.next(`MessageFlow_${idPrefix}`);
@@ -644,10 +695,17 @@ export class BpmnProcessMapper {
             component.id,
             participantId,
             "Receiver",
-            defaultChannelName,
+            adapterType,
             { ...adapter.properties }
         );
         messageFlow.addProperty("cmdVariantUri", adapter.getCmdVariantUri());
+        if (component instanceof HttpCall) {
+            // JDBC/ProcessDirect adapters carry "direction" themselves;
+            // HttpAdapter leaves it to the caller (the flow-level path adds
+            // it too). Evidence: CustomerMasterCAP.zip MessageFlow_71
+            // direction=Receiver.
+            messageFlow.addProperty("direction", "Receiver");
+        }
         collaboration.addMessageFlow(messageFlow);
     }
 

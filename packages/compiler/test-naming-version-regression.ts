@@ -140,7 +140,7 @@ async function main() {
 
     assert(iflw2.includes('<value>JDBC</value>') && iflw2.includes('<key>Vendor</key>') && iflw2.includes('<value>SAP</value>'), 'TEST 2: JDBC messageFlow present with Vendor=SAP');
     assert(iflw2.includes('ctype::AdapterVariant/cname::JDBC/vendor::SAP/tp::JDBC/mp::JDBC/direction::Receiver/version::1.5.3'), 'TEST 2: JDBC cmdVariantUri matches reference JDBC export version 1.5.3');
-    assert(iflw2.includes('ctype::AdapterVariant/cname::sap:HTTP/tp::HTTP/mp::None/direction::Receiver/version::1.16.1'), 'TEST 2: HTTPS-configured receiver emits HTTP/1.16.1 (not HTTPS/1.5)');
+    assert(iflw2.includes('ctype::AdapterVariant/cname::sap:HTTP/tp::HTTP/mp::None/direction::Receiver/version::1.22.0'), 'TEST 2: HTTPS-configured receiver emits HTTP/1.22.0 (not HTTPS/1.5)');
     assert(!iflw2.includes('cname::sap:HTTPS/tp::HTTPS/mp::None/direction::Receiver'), 'TEST 2: no HTTPS-typed Receiver variant anywhere in the iflw');
 
     // ==================================================================

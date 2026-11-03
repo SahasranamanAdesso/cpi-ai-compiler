@@ -9,6 +9,7 @@ import { Component } from '../model/Component';
 import { Router } from '../model/Router';
 import { JdbcCall } from '../model/JdbcCall';
 import { ProcessDirectCall } from '../model/ProcessDirectCall';
+import { HttpCall } from '../model/HttpCall';
 import { ProcessCall } from '../model/ProcessCall';
 import { isValidXmlNCName } from '../utils/XmlName';
 
@@ -20,8 +21,9 @@ import { isValidXmlNCName } from '../utils/XmlName';
  * component JDBC with version 1.5 is not supported..."):
  *   - HTTPS has no Receiver variant in the Cloud Integration profile catalog
  *     at all -- only Sender. An HTTPS Receiver is a bug (should be HTTP).
- *   - HTTP Receiver is version 1.16 (DISCOVERY_REPORT_PHASE3.md, real SAP
- *     export evidence), not 1.5/1.20.
+ *   - HTTP Receiver is version 1.22 (CustomerMasterCAP.zip MessageFlow_71,
+ *     current real SAP export; superseded the 1.16 from
+ *     DISCOVERY_REPORT_PHASE3.md), not 1.5/1.20.
  *   - JDBC Receiver is version 1.5, matching the reference JDBC export this
  *     compiler was built against.
  *   - Process Direct is version 1.1 for BOTH directions (two independent
@@ -45,7 +47,7 @@ import { isValidXmlNCName } from '../utils/XmlName';
  */
 const KNOWN_ADAPTER_VERSIONS: Record<string, Partial<Record<'Sender' | 'Receiver', string>>> = {
     'HTTPS': { Sender: '1.5' },
-    'HTTP': { Receiver: '1.16' },
+    'HTTP': { Receiver: '1.22' },
     'JDBC': { Receiver: '1.5' },
     'ProcessDirect': { Sender: '1.1', Receiver: '1.1' },
     'RFC': { Receiver: '1.2' },
@@ -322,13 +324,21 @@ export function validate(flow: IFlow): ValidationResult {
         });
     }
 
-    // FL-004: At least one receiver
+    // FL-004: At least one receiver -- either the flow-level receiver, or
+    // a mid-flow adapter call (HttpCall/JdbcCall/ProcessDirectCall) that
+    // carries its own receiver channel. SAP models a "Request Reply then
+    // End" flow with no End-event receiver at all (evidence:
+    // CustomerMasterCAP.zip -- the only receiver channel is on
+    // ServiceTask_67 "Request Reply 1").
     const receiver = flow.getReceiver();
-    if (!receiver) {
+    const hasMidFlowReceiver = flow.getComponents().some(c =>
+        c instanceof HttpCall || c instanceof JdbcCall || c instanceof ProcessDirectCall
+    );
+    if (!receiver && !hasMidFlowReceiver) {
         errors.push({
             severity: 'error',
             code: 'FL-004',
-            message: 'Flow must have at least one receiver adapter'
+            message: 'Flow must have at least one receiver adapter (a top-level "receiver", or an HttpCall/JdbcCall/ProcessDirectCall component)'
         });
     }
 
@@ -374,6 +384,8 @@ export function validate(flow: IFlow): ValidationResult {
             checkAdapterOutput(component.adapter, 'Receiver', `JdbcCall "${component.id}"`, errors);
         } else if (component instanceof ProcessDirectCall) {
             checkAdapterOutput(component.adapter, 'Receiver', `ProcessDirectCall "${component.id}"`, errors);
+        } else if (component instanceof HttpCall) {
+            checkAdapterOutput(component.adapter, 'Receiver', `HttpCall "${component.id}"`, errors);
         }
 
         // RT-002: Router must have at least 2 routes

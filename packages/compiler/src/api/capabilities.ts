@@ -73,6 +73,9 @@ export interface Capabilities {
 
     /** Supported resource types */
     resources: string[];
+
+    /** Optional top-level IFlowJson fields besides name/sender/receiver/components/connections/resources */
+    flowProperties: Record<string, string>;
 }
 
 /**
@@ -86,11 +89,14 @@ const COMPONENT_REQUIREMENTS: Record<ComponentType, { required: string[]; option
             'name': 'Display name for the component',
             'bodyType': 'Body modification type -- "constant" or "expression" (case-insensitive, normalized to lowercase). Omit if this Content Modifier only sets headers/properties and should leave the body untouched.',
             'propertyTable': 'SAP\'s "<row>...</row>"-encoded exchange-property assignment table (string). Leave unset if not setting properties.',
+            'headers': 'Headers to set, as an array of { name, value, type? } (type: "constant" (default), "expression", "header", "property", "xpath"), e.g. [{ "name": "Content-Type", "value": "application/json" }]. Preferred over headerTable -- the compiler encodes it exactly as SAP\'s editor does.',
+            'properties': 'Exchange properties to set, same shape as headers.',
             'headerTable': 'SAP\'s "<row>...</row>"-encoded header assignment table (string). Leave unset if not setting headers.',
             'wrapContent': 'The actual message body content/expression to set (string) -- required for bodyType to have any effect. NOT a boolean flag.'
         },
         example: {
-            name: 'Set Country Header'
+            name: 'Set Content Type',
+            headers: [{ name: 'Content-Type', value: 'application/json' }]
         },
         notes: 'bodyType must be "constant" (wrapContent is a literal string) or "expression" (wrapContent is a SAP simple-expression string, e.g. "${header.orderId}") -- any other value, or a non-string wrapContent/propertyTable/headerTable, is rejected rather than silently accepted, since that previously produced a Content Modifier step SAP shows as unconfigured ("Modifies incoming message with additional information") instead of actually running.'
     },
@@ -250,6 +256,29 @@ const COMPONENT_REQUIREMENTS: Record<ComponentType, { required: string[]; option
         },
         notes: 'Mid-flow request-reply call to ANOTHER integration flow via the Process Direct adapter (in-memory, same tenant, no network hop) -- the target flow must expose a matching Process Direct Sender at the same "address". Unlike JdbcCall, this has no query/body requirement: the current message is simply passed to the target flow, and processing continues with whatever it returns. `address` must be a relative path beginning with "/" (e.g. "/process/domestic-orders") and must match the target flow\'s Process Direct Sender address exactly. Multiple ProcessDirectCall instances are supported in the same flow -- give each an explicit, unique "id". Unsupported properties are rejected, not silently ignored.'
     },
+    'HttpCall': {
+        required: ['url'],
+        optional: {
+            'name': 'Display name for the step (e.g. "Request Reply 1")',
+            'system': 'Name of the called system, shown as the receiver participant in the diagram (e.g. "CAP", "S4HANA"). Defaults to "Receiver".',
+            'method': 'HTTP method: GET, POST, PUT, DELETE or PATCH (default: POST)',
+            'authentication': '"None", "Basic", "OAuth2" or "ClientCertificate" (default: None)',
+            'credentialName': 'Name of the deployed User Credentials / OAuth2 artifact (required for Basic/OAuth2)',
+            'timeout': 'Request timeout in milliseconds (default: 60000)',
+            'allowedRequestHeaders': 'Request headers forwarded to the endpoint (default: "*")',
+            'allowedResponseHeaders': 'Response headers kept on the message (default: "*")',
+            'channelName': 'Name of the HTTP channel itself (default: "HTTP")'
+        },
+        example: {
+            name: 'Request Reply 1',
+            system: 'CAP',
+            url: 'https://my-app.cfapps.eu10.hana.ondemand.com/odata/v4/employee/Employees',
+            method: 'POST',
+            authentication: 'Basic',
+            credentialName: 'CAP_Employee'
+        },
+        notes: 'SAP "Request Reply" step calling an external HTTP/REST/OData endpoint mid-flow via an HTTP Receiver adapter, then continuing with the response. USE THIS (not a flow-level "receiver") whenever the user says "Request Reply", "call ... and get the response", or the flow continues/ends after calling the system -- and in that case OMIT the top-level "receiver" entirely: the flow then ends in a plain End event with no receiver channel, exactly as SAP models it. Multiple HttpCall instances are supported -- give each a unique "id". Unsupported properties are rejected, not silently ignored.'
+    },
     'RFC': {
         // RFC is NOT a real component type -- it has no mid-flow BPMN
         // representation in SAP Cloud Integration (evidence:
@@ -307,9 +336,10 @@ const ADAPTER_REQUIREMENTS: Record<AdapterType, Record<AdapterDirection, { requi
             required: ['address'],
             optional: {
                 'name': 'Display name',
-                'allowedMethods': 'Allowed HTTP methods',
+                'allowedMethods': 'Allowed HTTP methods (omit to allow all, which is SAP\'s default)',
                 'authentication': 'Authentication type',
-                'userRole': 'User role for authorization'
+                'userRole': 'User role for authorization',
+                'system': 'Name of the sending system, shown as the sender participant in the diagram (e.g. "Postman"). Defaults to "Sender".'
             },
             example: {
                 address: '/api/orders'
@@ -322,7 +352,9 @@ const ADAPTER_REQUIREMENTS: Record<AdapterType, Record<AdapterDirection, { requi
                 'url': 'Target URL',
                 'method': 'HTTP method',
                 'authentication': 'Authentication type',
-                'credentialName': 'Credential name'
+                'credentialName': 'Credential name',
+                'timeout': 'Request timeout in milliseconds (default: 60000)',
+                'system': 'Name of the receiving system, shown as the receiver participant in the diagram. Defaults to "Receiver".'
             },
             example: {
                 url: 'https://api.example.com/orders',
@@ -335,9 +367,10 @@ const ADAPTER_REQUIREMENTS: Record<AdapterType, Record<AdapterDirection, { requi
             required: ['address'],
             optional: {
                 'name': 'Display name',
-                'allowedMethods': 'Allowed HTTP methods',
+                'allowedMethods': 'Allowed HTTP methods (omit to allow all, which is SAP\'s default)',
                 'authentication': 'Authentication type',
-                'userRole': 'User role for authorization'
+                'userRole': 'User role for authorization',
+                'system': 'Name of the sending system, shown as the sender participant in the diagram (e.g. "Postman"). Defaults to "Sender".'
             },
             example: {
                 address: '/api/orders'
@@ -350,7 +383,9 @@ const ADAPTER_REQUIREMENTS: Record<AdapterType, Record<AdapterDirection, { requi
                 'url': 'Target URL',
                 'method': 'HTTP method',
                 'authentication': 'Authentication type',
-                'credentialName': 'Credential name'
+                'credentialName': 'Credential name',
+                'timeout': 'Request timeout in milliseconds (default: 60000)',
+                'system': 'Name of the receiving system, shown as the receiver participant in the diagram. Defaults to "Receiver".'
             },
             example: {
                 url: 'https://api.example.com/orders',
@@ -615,7 +650,8 @@ const REGISTRY_TO_TYPE: Record<string, ComponentType> = {
     'XSLTMapping': 'XsltMapping',
     'ProcessCall': 'ProcessCall',
     'JdbcCall': 'JdbcCall',
-    'ProcessDirectCall': 'ProcessDirectCall'
+    'ProcessDirectCall': 'ProcessDirectCall',
+    'HttpCall': 'HttpCall'
 };
 
 /**
@@ -677,6 +713,11 @@ export function getCapabilities(): Capabilities {
     return {
         components,
         adapters,
-        resources: ['groovy', 'mapping', 'xsd', 'xslt']
+        resources: ['groovy', 'mapping', 'xsd', 'xslt'],
+        flowProperties: {
+            'receiver': 'OPTIONAL. Omit it when the flow calls its target system mid-flow with an HttpCall/JdbcCall/ProcessDirectCall (Request Reply) and then simply ends -- the End event then has no receiver channel, exactly as SAP models it.',
+            'startEventName': 'Display name of the Start event (default "Start"), e.g. "Start 1"',
+            'endEventName': 'Display name of the End event (default "End")'
+        }
     };
 }

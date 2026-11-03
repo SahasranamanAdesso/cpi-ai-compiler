@@ -41,18 +41,21 @@ import { toXmlTechnicalName } from '../utils/XmlName';
  * ```
  *
  * SAP Evidence:
- * - HTTPS Sender: IPRO.iflw lines 608-670 (ComponentType=HTTPS, componentVersion=1.5,
- *   cmdVariantUri version::1.5.2)
- * - HTTP Receiver: IPRO.iflw lines 188-362 / DISCOVERY_REPORT_PHASE3.md
- *   "Receiver Metadata (HTTP)" (ComponentType=HTTP -- NOT HTTPS, componentVersion=1.16,
- *   cmdVariantUri version::1.16.1). SAP Cloud Integration has no "HTTPS" component
+ * - HTTPS Sender: CustomerMasterCAP.zip "CustomerMasterCreateS4.iflw"
+ *   MessageFlow_35736 (ComponentType=HTTPS, componentVersion=1.5,
+ *   cmdVariantUri version::1.5.3 -- current tenant export; earlier IPRO.iflw
+ *   lines 608-670 showed 1.5.2). No allowedMethods property on the channel.
+ * - HTTP Receiver: CustomerMasterCAP.zip "CustomerMasterCreateS4.iflw"
+ *   MessageFlow_71 (ComponentType=HTTP -- NOT HTTPS, componentVersion=1.22,
+ *   cmdVariantUri version::1.22.0, full ~45-property block reproduced in
+ *   receiver() below; earlier IPRO.iflw showed 1.16.1). SAP Cloud Integration has no "HTTPS" component
  *   registered for the Receiver direction -- only Sender. Requesting an HTTPS
  *   receiver still produces ComponentType=HTTP (the outbound adapter handles
  *   both http:// and https:// URLs; the scheme lives in the URL, not the
  *   adapter type).
  * - cmdVariantUri format:
- *   - Sender: ctype::AdapterVariant/cname::sap:HTTPS/tp::HTTPS/mp::None/direction::Sender/version::1.5.2
- *   - Receiver: ctype::AdapterVariant/cname::sap:HTTP/tp::HTTP/mp::None/direction::Receiver/version::1.16.1
+ *   - Sender: ctype::AdapterVariant/cname::sap:HTTPS/tp::HTTPS/mp::None/direction::Sender/version::1.5.3
+ *   - Receiver: ctype::AdapterVariant/cname::sap:HTTP/tp::HTTP/mp::None/direction::Receiver/version::1.22.0
  */
 /**
  * Normalizes an "array of strings" input that may arrive as a real array,
@@ -135,6 +138,16 @@ function normalizeSenderAddress(address: string | undefined): string {
     return value.startsWith('/') ? value : `/${value}`;
 }
 
+/** HTTPS Sender adapter version (evidence: CustomerMasterCAP.zip, MessageFlow_35736). */
+const HTTPS_SENDER_VERSION = "1.5.3";
+/** HTTP Receiver adapter version (evidence: CustomerMasterCAP.zip, MessageFlow_71). */
+const HTTP_RECEIVER_VERSION = "1.22.0";
+
+/** "1.22.0" -> "1.22" (componentVersion is always major.minor of the variant version). */
+function majorMinor(version: string): string {
+    return version.split(".").slice(0, 2).join(".");
+}
+
 export class HttpAdapter {
     public readonly name: string;
     public readonly direction: "Sender" | "Receiver";
@@ -181,14 +194,23 @@ export class HttpAdapter {
         authentication?: "None" | "Basic" | "ClientCertificate" | "RoleBased";
         userRole?: string;
         maximumBodySize?: number;
+        /** Sender system name -- shown as the sender participant's name in
+         *  the diagram (e.g. "Postman"). Defaults to "Sender". */
+        system?: string;
     }): HttpAdapter {
         const protocol = config.protocol || "HTTPS";
-        const allowedMethods = normalizeStringArray(config.allowedMethods, ["POST"]);
 
         const adapterDisplayName = config.name || `${protocol} Sender`;
         const adapterNCName = toXmlTechnicalName(adapterDisplayName, `${protocol}_Sender`);
-        const version = protocol === "HTTPS" ? "1.5.2" : "1.16.1";
-        const compVersion = protocol === "HTTPS" ? "1.5" : "1.16";
+        const version = protocol === "HTTPS" ? HTTPS_SENDER_VERSION : HTTP_RECEIVER_VERSION;
+        const compVersion = majorMinor(version);
+
+        // SAP's current HTTPS Sender channel (CustomerMasterCAP.zip,
+        // MessageFlow_35736) carries no allowedMethods property at all --
+        // only emit it when the caller explicitly restricts methods.
+        const allowedMethodsProps: Record<string, string> = config.allowedMethods !== undefined
+            ? { allowedMethods: normalizeStringArray(config.allowedMethods, ["POST"]).join(",") }
+            : {};
 
         return new HttpAdapter(
             adapterNCName,  // Use NCName for messageFlow name attribute
@@ -196,12 +218,12 @@ export class HttpAdapter {
             protocol,
             {
                 urlPath: normalizeSenderAddress(config.address),
-                allowedMethods: allowedMethods.join(","),
+                ...allowedMethodsProps,
                 senderAuthType: config.authentication || "RoleBased",
                 userRole: config.userRole || "ESBMessaging.send",
                 maximumBodySize: config.maximumBodySize?.toString() || "40",
                 xsrfProtection: "0",
-                system: "Sender",
+                system: config.system || "Sender",
                 // SAP Cloud Integration also rejects whitespace in this "Name"
                 // property for HTTP(S)/JDBC channels (confirmed against a live
                 // tenant) -- despite VALIDATION_ERRORS_FIXED.md's earlier,
@@ -224,16 +246,18 @@ export class HttpAdapter {
      * Creates an HTTP Receiver adapter (calls external endpoint)
      *
      * Always produces ComponentType/TransportProtocol="HTTP" and version
-     * 1.16/1.16.1, regardless of the requested `protocol` -- SAP Cloud
+     * 1.22/1.22.0, regardless of the requested `protocol` -- SAP Cloud
      * Integration's outbound adapter is registered only as "HTTP" (it
      * accepts both http:// and https:// target URLs via `url`, split into
      * the `httpAddressWithoutQuery`/`httpAddressQuery` properties SAP's
      * Address field actually reads). There is no separate "HTTPS" Receiver
-     * component in the Cloud
-     * Integration profile catalog; using ComponentType=HTTPS here produced
-     * SAP's "This component HTTPS with version 1.5 is not supported in
-     * Cloud Integration profile" error. Evidence: DISCOVERY_REPORT_PHASE3.md
-     * "Receiver Metadata (HTTP)" (real SAP export, IPRO_PRODUCT_HTTP.iflw).
+     * component in the Cloud Integration profile catalog; using
+     * ComponentType=HTTPS here produced SAP's "This component HTTPS with
+     * version 1.5 is not supported in Cloud Integration profile" error.
+     *
+     * The emitted property set is the complete HTTP Receiver 1.22.0 block
+     * from CustomerMasterCAP.zip MessageFlow_71, in the same order, so an
+     * imported channel shows every field SAP's own editor writes.
      *
      * @param config - Receiver configuration
      * @returns HttpAdapter configured as an HTTP Receiver
@@ -248,8 +272,13 @@ export class HttpAdapter {
         protocol?: "HTTP" | "HTTPS";
         authentication?: "None" | "Basic" | "OAuth2" | "ClientCertificate";
         credentialName?: string;
+        /** Request timeout in milliseconds (SAP property httpRequestTimeout). */
         timeout?: number;
         allowedResponseHeaders?: string;
+        allowedRequestHeaders?: string;
+        /** Receiver system name -- shown as the receiver participant's name
+         *  in the diagram (e.g. "CAP"). Defaults to "Receiver". */
+        system?: string;
     }): HttpAdapter {
         const displayName = config.name || "HTTP Receiver";
         const channelName = toXmlTechnicalName(displayName, "HTTP_Receiver");
@@ -260,27 +289,53 @@ export class HttpAdapter {
             "Receiver",
             "HTTP",
             {
+                apiName: "",
+                Description: "",
+                methodSourceExpression: "",
+                apiArtifactType: "",
+                providerAuth: "",
+                retryOnExceptionsTable: "",
+                privateKeyAlias: "",
                 httpMethod: config.method || "POST",
-                authenticationMethod: config.authentication || "None",
-                credentialName: config.credentialName || "",
-                timeout: config.timeout?.toString() || "60000",
+                apiprovider_location_id: "",
                 allowedResponseHeaders: config.allowedResponseHeaders || "*",
-                system: "Receiver",
-                // See sender()'s comment: SAP rejects whitespace in this
+                // See sender()'s comment: SAP rejects whitespace in the
                 // "Name" property too, not just the channel name -- use the
                 // same sanitized value for both.
                 Name: channelName,
-                Description: "",
-                TransportProtocolVersion: "1.16.1",
+                internetProxyType: "",
+                TransportProtocolVersion: HTTP_RECEIVER_VERSION,
+                retryOnException: "false",
+                proxyPort: "",
                 ComponentSWCVName: "external",
-                ComponentSWCVId: "1.16.1",
-                MessageProtocolVersion: "1.16.1",
-                componentVersion: "1.16",
+                streaming: "false",
+                enableMPLAttachments: "true",
+                pooledConnectionIdleTimeout: "300000",
                 // SAP's Address field reads these two properties, not a
-                // single combined URL -- always present (empty when
-                // unconfigured) to match the evidenced default block.
-                httpAddressWithoutQuery: withoutQuery,
-                httpAddressQuery: query
+                // single combined URL.
+                httpAddressQuery: query,
+                httpRequestTimeout: config.timeout?.toString() || "60000",
+                ComponentSWCVId: HTTP_RECEIVER_VERSION,
+                providerName: "",
+                allowedRequestHeaders: config.allowedRequestHeaders || "*",
+                httpShouldSendBody: "false",
+                throwExceptionOnFailure: "true",
+                proxyType: "default",
+                componentVersion: majorMinor(HTTP_RECEIVER_VERSION),
+                retryIteration: "1",
+                proxyHost: "",
+                providerUrl: "",
+                retryOnConnectionFailure: "false",
+                system: config.system || "Receiver",
+                authenticationMethod: config.authentication || "None",
+                locationID: "",
+                retryInterval: "5",
+                httpErrorResponseCodes: "",
+                credentialName: config.credentialName || "",
+                apiDisplayName: "",
+                MessageProtocolVersion: HTTP_RECEIVER_VERSION,
+                providerRelativeUrl: "",
+                httpAddressWithoutQuery: withoutQuery
             }
         );
     }
@@ -309,7 +364,7 @@ export class HttpAdapter {
      * @returns SAP cmdVariantUri string
      */
     public getCmdVariantUri(): string {
-        const version = this.protocol === "HTTPS" ? "1.5.2" : "1.16.1";
+        const version = this.direction === "Sender" && this.protocol === "HTTPS" ? HTTPS_SENDER_VERSION : HTTP_RECEIVER_VERSION;
         return `ctype::AdapterVariant/cname::sap:${this.protocol}/tp::${this.protocol}/mp::None/direction::${this.direction}/version::${version}`;
     }
 }

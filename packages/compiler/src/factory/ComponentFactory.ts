@@ -27,6 +27,7 @@ import { JdbcAdapter } from '../model/JdbcAdapter';
 import { JdbcCall } from '../model/JdbcCall';
 import { ProcessDirectAdapter } from '../model/ProcessDirectAdapter';
 import { ProcessDirectCall } from '../model/ProcessDirectCall';
+import { HttpCall } from '../model/HttpCall';
 import { RfcAdapter } from '../model/RfcAdapter';
 import { JmsAdapter } from '../model/JmsAdapter';
 import { AmqpAdapter } from '../model/AmqpAdapter';
@@ -110,6 +111,59 @@ function normalizeXsdPath(xsd: string, xmlSchemaSource: unknown): string {
 const CONTENT_MODIFIER_BODY_TYPES = ['constant', 'expression'];
 
 /**
+ * Properties an HttpCall (mid-flow Request Reply -> HTTP Receiver) accepts,
+ * besides `name`. Each maps onto an HttpAdapter.receiver() option; anything
+ * else is rejected rather than silently dropped. `channelName` is the HTTP
+ * channel's own name (defaults to "HTTP", as SAP's editor names it).
+ */
+const HTTP_CALL_PROPERTIES = [
+    'url', 'method', 'authentication', 'credentialName', 'timeout',
+    'allowedRequestHeaders', 'allowedResponseHeaders', 'system', 'channelName'
+];
+
+/**
+ * Header/property value types a Content Modifier row may use, as written by
+ * SAP's editor (CustomerMasterCAP.zip CallActivity_35730 headerTable:
+ * Type=constant). "expression"/"header"/"property"/"xpath" are the other
+ * entries of the same Source Type dropdown.
+ */
+const CONTENT_MODIFIER_ROW_TYPES = ['constant', 'expression', 'header', 'property', 'xpath'];
+
+/**
+ * Encodes a friendly `[{ name, value, type? }]` list (or a `{ name: value }`
+ * object) into SAP's "<row>...</row>" header/property table string. Cell
+ * order and the empty Default/Datatype cells reproduce exactly what SAP's
+ * editor writes (evidence: CustomerMasterCAP.zip CallActivity_35730
+ * headerTable: <row><cell id='Action'>Create</cell><cell id='Type'>constant</cell>
+ * <cell id='Value'>application/json</cell><cell id='Default'></cell>
+ * <cell id='Name'>Content-Type</cell><cell id='Datatype'></cell></row>).
+ */
+function encodeContentModifierRows(rows: unknown, field: string): string {
+    const list: Array<{ name: unknown; value: unknown; type?: unknown }> = Array.isArray(rows)
+        ? rows
+        : (rows && typeof rows === 'object')
+            ? Object.entries(rows as Record<string, unknown>).map(([name, value]) => ({ name, value }))
+            : (() => { throw new Error(`ContentModifier ${field} must be an array of { name, value, type? } or a { name: value } object`); })();
+
+    const escape = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return list.map(row => {
+        if (!row || typeof row.name !== 'string' || row.name.trim() === '') {
+            throw new Error(`Every ContentModifier ${field} entry requires a non-empty string "name"`);
+        }
+        const type = row.type === undefined ? 'constant' : String(row.type).toLowerCase();
+        if (!CONTENT_MODIFIER_ROW_TYPES.includes(type)) {
+            throw new Error(
+                `Invalid ContentModifier ${field} type ${JSON.stringify(row.type)} for "${row.name}". ` +
+                `Supported values: ${CONTENT_MODIFIER_ROW_TYPES.join(', ')}.`
+            );
+        }
+        return `<row><cell id='Action'>Create</cell><cell id='Type'>${type}</cell>` +
+            `<cell id='Value'>${escape(String(row.value ?? ''))}</cell><cell id='Default'></cell>` +
+            `<cell id='Name'>${escape(row.name)}</cell><cell id='Datatype'></cell></row>`;
+    }).join('');
+}
+
+/**
  * Validates and normalizes a ContentModifier ("Enricher") config's
  * properties against the real, evidence-backed schema
  * (ComponentRegistry.Enricher.metadata.defaultProperties: bodyType,
@@ -131,6 +185,21 @@ const CONTENT_MODIFIER_BODY_TYPES = ['constant', 'expression'];
  */
 function validateContentModifierProperties(properties: Record<string, any>): Record<string, any> {
     const validated = { ...properties };
+
+    // Friendly `headers`/`properties` lists -> SAP's encoded tables. An
+    // explicit headerTable/propertyTable string wins if both are given.
+    if (validated.headers !== undefined) {
+        if (validated.headerTable === undefined) {
+            validated.headerTable = encodeContentModifierRows(validated.headers, 'headers');
+        }
+        delete validated.headers;
+    }
+    if (validated.properties !== undefined) {
+        if (validated.propertyTable === undefined) {
+            validated.propertyTable = encodeContentModifierRows(validated.properties, 'properties');
+        }
+        delete validated.properties;
+    }
 
     if (validated.bodyType !== undefined) {
         const normalized = String(validated.bodyType).toLowerCase();
@@ -185,6 +254,7 @@ export type ComponentType =
     | 'ProcessCall'
     | 'JdbcCall'
     | 'ProcessDirectCall'
+    | 'HttpCall'
     | 'RFC'
     | 'JMS'
     | 'AMQP';
@@ -293,6 +363,10 @@ export interface IFlowJson {
     }>;
     connections?: ConnectionConfig[];
     resources?: ResourceConfig[];
+    /** Display name of the main process's Start event (default "Start"). */
+    startEventName?: string;
+    /** Display name of the main process's End event (default "End"). */
+    endEventName?: string;
     subProcesses?: Array<{
         /**
          * Logical reference key for this Local Integration Process, used by
@@ -749,6 +823,23 @@ export function createComponent(type: ComponentType, config: ComponentConfig, id
             return new ProcessDirectCall(componentName, adapter, id);
         }
 
+        case 'HttpCall': {
+            if (!config.url) {
+                throw new Error('HttpCall requires url property');
+            }
+            const unsupported = Object.keys(properties).filter(k => !HTTP_CALL_PROPERTIES.includes(k));
+            if (unsupported.length > 0) {
+                throw new Error(
+                    `Unsupported HttpCall properties: ${unsupported.join(', ')}. ` +
+                    `Supported: name, ${HTTP_CALL_PROPERTIES.join(', ')}.`
+                );
+            }
+            return HttpCall.call(componentName, {
+                ...normalizeConfig(properties),
+                name: properties.channelName
+            } as any, id);
+        }
+
         case 'RFC':
             // RFC has no mid-flow BPMN representation in SAP Cloud
             // Integration -- evidence (rfc_reference.zip) shows it is
@@ -850,7 +941,8 @@ export function createAdapter(
                     allowedMethods: normalizedConfig.allowedMethods,
                     authentication: normalizedConfig.authentication,
                     userRole: normalizedConfig.userRole,
-                    maximumBodySize: normalizedConfig.maximumBodySize
+                    maximumBodySize: normalizedConfig.maximumBodySize,
+                    system: normalizedConfig.system
                 });
             } else {
                 return HttpAdapter.receiver({
@@ -861,7 +953,9 @@ export function createAdapter(
                     authentication: normalizedConfig.authentication,
                     credentialName: normalizedConfig.credentialName,
                     timeout: normalizedConfig.timeout,
-                    allowedResponseHeaders: normalizedConfig.allowedResponseHeaders
+                    allowedResponseHeaders: normalizedConfig.allowedResponseHeaders,
+                    allowedRequestHeaders: normalizedConfig.allowedRequestHeaders,
+                    system: normalizedConfig.system
                 });
             }
 
@@ -1210,6 +1304,8 @@ export function fromJson(json: IFlowJson): IFlow {
 
     // Create IFlow
     const flow = new IFlow(json.name);
+    if (json.startEventName) flow.startEventName = json.startEventName;
+    if (json.endEventName) flow.endEventName = json.endEventName;
 
     // Component ID mapping (AI IDs → actual Component instances)
     const componentMap = new Map<string, Component>();

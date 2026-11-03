@@ -85,7 +85,9 @@ export const ComponentRegistry: Record<string, ComponentDefinition> = {
         activityType: "Enricher",
         metadata: {
             activityType: "Enricher",
-            cmdVariantUri: "ctype::FlowstepVariant/cname::Enricher/version::1.6.3",
+            // Evidence: CustomerMasterCAP.zip CallActivity_35730 "Content
+            // Modifier 1" (current tenant export; earlier exports showed 1.6.3)
+            cmdVariantUri: "ctype::FlowstepVariant/cname::Enricher/version::1.6.5",
             componentVersion: "1.6",
             defaultProperties: {
                 bodyType: "constant",
@@ -600,6 +602,31 @@ export const ComponentRegistry: Record<string, ComponentDefinition> = {
      */
     ProcessDirectCall: {
         displayName: "Process Direct Call",
+        bpmnElement: "serviceTask",
+        activityType: "ExternalCall",
+        metadata: {
+            activityType: "ExternalCall",
+            cmdVariantUri: "ctype::FlowstepVariant/cname::ExternalCall/version::1.0.4",
+            componentVersion: "1.0",
+            defaultProperties: {}
+        }
+    },
+
+    /**
+     * HTTP Call (mid-flow Request Reply to an external HTTP endpoint)
+     * BPMN: <serviceTask activityType="ExternalCall">
+     *
+     * Evidence Source:
+     * - CustomerMasterCAP.zip, "CustomerMasterCreateS4.iflw", ServiceTask_67
+     *   "Request Reply 1" + MessageFlow_71 "HTTP" -> Participant_2 "CAP"
+     *   (see model/HttpCall.ts and model/HttpAdapter.ts)
+     *
+     * Identical serviceTask metadata to JdbcCall/ProcessDirectCall -- SAP's
+     * generic "ExternalCall" flowstep; the HTTP configuration lives on the
+     * paired messageFlow (see HttpCall.adapter).
+     */
+    HttpCall: {
+        displayName: "Request Reply (HTTP)",
         bpmnElement: "serviceTask",
         activityType: "ExternalCall",
         metadata: {

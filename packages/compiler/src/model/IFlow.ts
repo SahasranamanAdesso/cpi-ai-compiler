@@ -87,6 +87,14 @@ export class IFlow {
     private canonicalIdMap?: Map<string, Component>;
 
     /**
+     * Display names of the main process's Start/End events. SAP's editor
+     * numbers them when re-added (evidence: CustomerMasterCAP.zip,
+     * StartEvent_35734 name="Start 1"); defaults match a fresh iFlow.
+     */
+    public startEventName: string = "Start";
+    public endEventName: string = "End";
+
+    /**
      * Creates a new IFlow instance
      * @param name - The name of the integration flow
      */

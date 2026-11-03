@@ -93,6 +93,10 @@ export class IflowPackager {
             'SAP-BundleType: IntegrationFlow',
             'SAP-NodeType: IFLMAP',
             'SAP-RuntimeProfile: iflmap',
+            // Import-Package list (and 72-byte line folding) copied verbatim
+            // from real SAP exports -- identical in both
+            // reference/sap-exports/agg-test and
+            // reference/sap-exports/customer-master-cap.
             'Import-Package: com.sap.esb.application.services.cxf.interceptor,com.sap',
             ' .esb.security,com.sap.it.op.agent.api,com.sap.it.op.agent.collector.cam',
             ' el,com.sap.it.op.agent.collector.cxf,com.sap.it.op.agent.mpl,javax.jms,',
@@ -105,14 +109,20 @@ export class IflowPackager {
             ' e,org.apache.cxf.bus.spring,org.apache.cxf.buslifecycle,org.apache.cxf.',
             ' catalog,org.apache.cxf.configuration.jsse,org.apache.cxf.configuration.',
             ' spring,org.apache.cxf.endpoint,org.apache.cxf.headers,org.apache.cxf.in',
-            ' terceptor,org.apache.cxf.management.jmx,org.apache.cxf.phase,org.apache',
-            ' .cxf.resource,org.apache.cxf.service.factory,org.apache.cxf.service.mod',
-            ' el,org.apache.cxf.transport,org.apache.cxf.transport.common.gzip,org.ap',
-            ' ache.cxf.transport.http,org.apache.cxf.transport.http.policy,org.apache',
-            ' .cxf.ws.rm.policy,org.apache.cxf.ws.security.wss4j,org.apache.cxf.wsdl,',
-            ' org.apache.cxf.wsdl11,org.osgi.framework;version=1.3.0,org.osgi.service',
-            ' .blueprint;version="[1.0.0,2.0.0)",org.slf4j;version="1.6",org.springfr',
-            ' amework.beans.factory.config;version="3.0"',
+            ' terceptor,org.apache.cxf.management.counters,org.apache.cxf.message,org',
+            ' .apache.cxf.phase,org.apache.cxf.resource,org.apache.cxf.service.factor',
+            ' y,org.apache.cxf.service.model,org.apache.cxf.transport,org.apache.cxf.',
+            ' transport.common.gzip,org.apache.cxf.transport.http,org.apache.cxf.tran',
+            ' sport.http.policy,org.apache.cxf.workqueue,org.apache.cxf.ws.rm.persist',
+            ' ence,org.apache.cxf.wsdl11,org.osgi.framework,org.slf4j,org.springframe',
+            ' work.beans.factory.config,com.sap.esb.camel.security.cms,org.apache.cam',
+            ' el.spi,com.sap.esb.webservice.audit.log,com.sap.esb.camel.endpoint.conf',
+            ' igurator.api,com.sap.esb.camel.jdbc.idempotency.reorg,javax.sql,org.apa',
+            ' che.camel.processor.idempotent.jdbc,org.osgi.service.blueprint',
+            `Origin-Bundle-Name: ${flowName}`,
+            `Origin-Bundle-SymbolicName: ${symbolicName}`,
+            // Manifest ends with an empty line, as in the SAP exports
+            '',
             ''
         ].join('\r\n');
 
