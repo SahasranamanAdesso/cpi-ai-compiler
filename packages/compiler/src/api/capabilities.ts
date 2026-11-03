@@ -92,7 +92,7 @@ const COMPONENT_REQUIREMENTS: Record<ComponentType, { required: string[]; option
             'headers': 'Headers to set, as an array of { name, value, type? } (type: "constant" (default), "expression", "header", "property", "xpath"), e.g. [{ "name": "Content-Type", "value": "application/json" }]. Preferred over headerTable -- the compiler encodes it exactly as SAP\'s editor does.',
             'properties': 'Exchange properties to set, same shape as headers.',
             'headerTable': 'SAP\'s "<row>...</row>"-encoded header assignment table (string). Leave unset if not setting headers.',
-            'wrapContent': 'The actual message body content/expression to set (string) -- required for bodyType to have any effect. NOT a boolean flag.'
+            'wrapContent': 'The NEW message body (string) -- it REPLACES the incoming payload entirely. Only set it when the user explicitly asks to set/replace the message body. NEVER put a header or property value here (e.g. a Content-Type of "application/json" belongs in headers, not wrapContent). Leave unset to pass the incoming body through unchanged. NOT a boolean flag.'
         },
         example: {
             name: 'Set Content Type',
