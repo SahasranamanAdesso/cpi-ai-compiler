@@ -74,6 +74,9 @@ export interface Capabilities {
     /** Supported resource types */
     resources: string[];
 
+    /** Rule for environment-specific values (endpoints, credentials) the user supplies after generation */
+    environmentInputs: string;
+
     /** Optional top-level IFlowJson fields besides name/sender/receiver/components/connections/resources */
     flowProperties: Record<string, string>;
 }
@@ -263,7 +266,7 @@ const COMPONENT_REQUIREMENTS: Record<ComponentType, { required: string[]; option
             'system': 'Name of the called system, shown as the receiver participant in the diagram (e.g. "CAP", "S4HANA"). Defaults to "Receiver".',
             'method': 'HTTP method: GET, POST, PUT, DELETE or PATCH (default: POST)',
             'authentication': '"None", "Basic", "OAuth2" or "ClientCertificate" (default: None)',
-            'credentialName': 'Name of the deployed User Credentials / OAuth2 artifact (required for Basic/OAuth2)',
+            'credentialName': 'Name of the deployed User Credentials / OAuth2 artifact. Leave "" unless the user gives the exact name -- it is selected from the tenant after generation.',
             'timeout': 'Request timeout in milliseconds (default: 60000)',
             'allowedRequestHeaders': 'Request headers forwarded to the endpoint (default: "*")',
             'allowedResponseHeaders': 'Response headers kept on the message (default: "*")',
@@ -272,12 +275,12 @@ const COMPONENT_REQUIREMENTS: Record<ComponentType, { required: string[]; option
         example: {
             name: 'Request Reply 1',
             system: 'CAP',
-            url: 'https://my-app.cfapps.eu10.hana.ondemand.com/odata/v4/employee/Employees',
+            url: '',
             method: 'POST',
             authentication: 'Basic',
-            credentialName: 'CAP_Employee'
+            credentialName: ''
         },
-        notes: 'SAP "Request Reply" step calling an external HTTP/REST/OData endpoint mid-flow via an HTTP Receiver adapter, then continuing with the response. USE THIS (not a flow-level "receiver") whenever the user says "Request Reply", "call ... and get the response", or the flow continues/ends after calling the system -- and in that case OMIT the top-level "receiver" entirely: the flow then ends in a plain End event with no receiver channel, exactly as SAP models it. Multiple HttpCall instances are supported -- give each a unique "id". Unsupported properties are rejected, not silently ignored.'
+        notes: '`url` must be present in config but may be "" when the user did not state the exact endpoint (see environmentInputs) -- it is filled in after generation. SAP "Request Reply" step calling an external HTTP/REST/OData endpoint mid-flow via an HTTP Receiver adapter, then continuing with the response. USE THIS (not a flow-level "receiver") whenever the user says "Request Reply", "call ... and get the response", or the flow continues/ends after calling the system -- and in that case OMIT the top-level "receiver" entirely: the flow then ends in a plain End event with no receiver channel, exactly as SAP models it. Multiple HttpCall instances are supported -- give each a unique "id". Unsupported properties are rejected, not silently ignored.'
     },
     'RFC': {
         // RFC is NOT a real component type -- it has no mid-flow BPMN
@@ -349,7 +352,7 @@ const ADAPTER_REQUIREMENTS: Record<AdapterType, Record<AdapterDirection, { requi
             required: [],
             optional: {
                 'name': 'Display name',
-                'url': 'Target URL',
+                'url': 'Target URL ("" unless the user states it -- see environmentInputs)',
                 'method': 'HTTP method',
                 'authentication': 'Authentication type',
                 'credentialName': 'Credential name',
@@ -380,7 +383,7 @@ const ADAPTER_REQUIREMENTS: Record<AdapterType, Record<AdapterDirection, { requi
             required: [],
             optional: {
                 'name': 'Display name',
-                'url': 'Target URL',
+                'url': 'Target URL ("" unless the user states it -- see environmentInputs)',
                 'method': 'HTTP method',
                 'authentication': 'Authentication type',
                 'credentialName': 'Credential name',
@@ -714,6 +717,7 @@ export function getCapabilities(): Capabilities {
         components,
         adapters,
         resources: ['groovy', 'mapping', 'xsd', 'xslt'],
+        environmentInputs: 'Endpoint URLs/hosts (url, address, host), credential names (credentialName), keystore aliases (privateKeyAlias) and JDBC data source aliases (dataSourceAlias) are ENVIRONMENT-SPECIFIC. Only fill them in when the user\'s request states the exact value. Otherwise leave them as an empty string "" -- NEVER invent a URL, host, credential or alias name. The user selects real values from their tenant after generation. Still set "authentication" (e.g. "Basic", "OAuth2") so the right kind of credential is requested.',
         flowProperties: {
             'receiver': 'OPTIONAL. Omit it when the flow calls its target system mid-flow with an HttpCall/JdbcCall/ProcessDirectCall (Request Reply) and then simply ends -- the End event then has no receiver channel, exactly as SAP models it.',
             'startEventName': 'Display name of the Start event (default "Start"), e.g. "Start 1"',

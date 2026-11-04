@@ -137,6 +137,8 @@ export { ComponentRegistry } from './registry/ComponentRegistry';
  * Generic factory functions for creating components from AI JSON
  */
 export { createComponent, createAdapter, fromJson } from './factory/ComponentFactory';
+export { getRequiredInputs, applyInputs, withDraftPlaceholders } from './factory/RequiredInputs';
+export type { RequiredInput, RequiredInputKind } from './factory/RequiredInputs';
 export type {
     ComponentType,
     AdapterType,
