@@ -44,17 +44,17 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@xmldom/xmldom": "^0.9.12",
-    "adm-zip": "^0.5.18",
-    "archiver": "^8.0.0",
-    "xmlbuilder2": "^3.1.1"
-  },
-  "devDependencies": {
     "@types/adm-zip": "^0.5.8",
     "@types/archiver": "^8.0.0",
     "@types/node": "^22.10.5",
-    "rimraf": "^3.0.2",
-    "typescript": "^5.7.2"
+    "@xmldom/xmldom": "^0.9.12",
+    "adm-zip": "^0.5.18",
+    "archiver": "^8.0.0",
+    "typescript": "^5.7.2",
+    "xmlbuilder2": "^3.1.1"
+  },
+  "devDependencies": {
+    "rimraf": "^3.0.2"
   },
   "engines": {
     "node": ">=18.0.0"
