@@ -35,8 +35,7 @@
     "comprehensive": "ts-node comprehensive-flow-demo.ts",
     "order-demo": "ts-node examples/order-processing-package.ts",
     "demo": "ts-node demo/server.ts",
-    "clean": "rimraf dist",
-    "prepublish": "npm run build"
+    "clean": "rimraf dist"
   },
   "keywords": [
     "sap",
