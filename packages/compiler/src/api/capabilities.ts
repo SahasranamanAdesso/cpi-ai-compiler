@@ -107,28 +107,40 @@ const COMPONENT_REQUIREMENTS: Record<ComponentType, { required: string[]; option
         required: [],
         optional: {
             'name': 'Display name for the component',
-            'routes': 'Array of routing conditions and targets - each route must have {condition, target}',
-            'defaultRoute': 'Default route when no condition matches - must have {target}'
+            'routes': 'Array of routing conditions and targets - each route must have {condition, target, name?}. `target` may be a component id, "EndEvent", or "receiver".',
+            'defaultRoute': 'Default route when no condition matches - must have {target, name?}'
         },
         example: {
-            name: 'Route by Type',
+            name: 'Route Order',
             routes: [
-                { condition: "${header.type} == 'A'", target: 'componentA' },
-                { condition: "${header.type} == 'B'", target: 'componentB' }
+                { name: 'success', condition: "${property.error} = 'false'", target: 'callApi' },
+                { name: 'express', condition: "${header.orderType} = 'express'", target: 'expressHandler' }
             ],
-            defaultRoute: { target: 'defaultComponent' }
+            defaultRoute: { name: 'error', target: 'inputErrorResponse' }
         },
-        notes: 'CRITICAL: Router requires BOTH routes configuration AND corresponding connections. For each route (including defaultRoute), you MUST add a connection from the router ID to the route target. Validation error RT-003 occurs when the number of connections does not match the number of routes. Minimum 2 routes required (at least 1 conditional route + 1 default route).'
+        notes: 'CRITICAL: Router requires BOTH routes configuration AND corresponding connections. For each route targeting a component (including defaultRoute), you MUST add a connection from the router ID to the route target. Routes targeting "EndEvent" or "receiver" do not require a component target (and explicit connections to "EndEvent"/"receiver" are also supported for multi-branch error/success endings). Validation error RT-003 occurs when a component target is missing a connection. Minimum 2 routes required (at least 1 conditional route + 1 default route).'
     },
     'GroovyScript': {
         required: ['scriptName'],
         optional: {
-            'name': 'Display name for the component'
+            'name': 'Display name for the component',
+            'scriptContent': 'Optional inline Groovy source (auto-registered as a GroovyResource if not already declared in resources[])',
+            'mplCustomHeaders': 'SAP CPI Message Processing Log custom headers (written via messageLogFactory.getMessageLog(message) -> messageLog.addCustomHeaderProperty(name, value), null-safe). Accepts array of header names or { name, source?: "property"|"header"|"constant"|"body"|"expression", key?, value?, defaultValue? }, or { name: value } map (supports "${header.X}"/"${property.X}"). NOT Camel headers or exchange properties -- independent MPL monitoring headers.',
+            'setHeaders': 'Camel message headers to set via message.setHeader() (array or { name: value } map, independent of MPL custom headers).',
+            'setProperties': 'Exchange properties to set via message.setProperty() (array or { name: value } map, independent of MPL custom headers).',
+            'inputValidation': 'Reusable query-parameter validation generator: { sourceHeader?, requiredParams: string[], optionalParams?, urlDecode?, rejectEmpty?, setHeaders?, setProperties?, errorProperty?, errorMessageProperty?, successIndicator?, logToMpl?, mplCustomHeaders? }. Reads CamelHttpQuery, URL-decodes, validates required/non-empty params, sets error="true"/"false" and errorMessage, and logs to MPL.',
+            'responseProcessing': 'Reusable downstream JSON response processor generator: { parseJsonAsReader?, statusCheck?: { field, successValue?, errorValue?, errorDetailField? }, requiredProperties?, mapLookups?, calculations?, outputFields?, errorProperty?, errorMessageProperty?, successHeader?, responseContentType?, errorBodyFormat?, logToMpl?, mplCustomHeaders? }. Streams java.io.Reader via JsonSlurper, supports BigDecimal calculations, emits JsonOutput.toJson(...), sets success/error/errorMessage, and logs to MPL.'
         },
         example: {
-            name: 'Transform Order',
-            scriptName: 'transform.groovy'
-        }
+            name: 'Validate Input and Log MPL',
+            scriptName: 'validateInput.groovy',
+            inputValidation: {
+                requiredParams: ['orderId', 'customerId'],
+                successIndicator: 'success',
+                logToMpl: true
+            }
+        },
+        notes: 'Multiple GroovyScript steps are supported in one flow (give each a distinct scriptName and id). When mplCustomHeaders, setHeaders, setProperties, inputValidation, responseProcessing, or scriptContent are supplied, the compiler automatically generates/instruments and packages the .groovy resource; if resources[] also declares a matching scriptName, mplCustomHeaders/setHeaders/setProperties augment it safely.'
     },
     'DataStore': {
         required: ['storageName'],
@@ -270,6 +282,7 @@ const COMPONENT_REQUIREMENTS: Record<ComponentType, { required: string[]; option
             'timeout': 'Request timeout in milliseconds (default: 60000)',
             'allowedRequestHeaders': 'Request headers forwarded to the endpoint (default: "*")',
             'allowedResponseHeaders': 'Response headers kept on the message (default: "*")',
+            'throwExceptionOnFailure': 'Whether HTTP 4xx/5xx responses throw an exception (default: true). Set false when a downstream GroovyScript inspects error JSON bodies.',
             'channelName': 'Name of the HTTP channel itself (default: "HTTP")'
         },
         example: {

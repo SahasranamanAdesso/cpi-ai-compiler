@@ -22,4 +22,12 @@ The compiler will handle:
 - ZIP packaging
 - SAP Integration Suite deployment
 
-You must NOT do any of these. Only generate TypeScript.
+## Supported Patterns & MPL Logging
+
+When generating SAP Cloud Integration flows (via SDK or `IFlowJson`):
+- Keep **MPL Custom Headers** (`messageLogFactory.getMessageLog(message)` -> `if (messageLog != null) { messageLog.addCustomHeaderProperty(name, value) }`), **Camel message headers** (`message.setHeader`), and **exchange properties** (`message.setProperty`) distinct and preserve all three independently.
+- Use `GroovyScript` with `mplCustomHeaders`, `setHeaders`, `setProperties`, `inputValidation` (`CamelHttpQuery` parsing/URL decoding/required parameter checks), or `responseProcessing` (streaming `java.io.Reader` `JsonSlurper` + `BigDecimal` math + `JsonOutput.toJson` + `success`/`error`/`errorMessage` indicators) instead of hardcoding domain-specific logic.
+- Pair validation/response-processing Groovy steps with `Router` gateways checking `${property.error} = 'false'` on the success route and a default error branch setting HTTP status (`CamelHttpResponseCode` e.g. `422` or `400`, `CamelHttpResponseText`) and JSON error body (`{ "success": false, "message": "${property.errorMessage}" }`) via `ContentModifier`.
+- When a mid-flow `HttpCall` needs downstream error responses inspected in Groovy, set `throwExceptionOnFailure: false`.
+
+You must NOT generate raw XML, BPMN, or ZIP bytes directly. Only generate SDK code or compiler JSON.

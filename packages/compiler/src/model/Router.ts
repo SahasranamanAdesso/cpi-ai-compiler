@@ -97,21 +97,15 @@ export class Router extends Component {
      * Adds a conditional route
      *
      * @param condition - Routing expression (e.g., "${header.Country} == 'IN'")
+     * @param name - Optional display name for the route (e.g., "success")
      * @returns This router instance for method chaining
-     *
-     * @example
-     * ```typescript
-     * router
-     *   .when("${header.type} == 'urgent'")
-     *   .to(priorityHandler);
-     * ```
      */
-    public when(condition: string): this {
+    public when(condition: string, name?: string): this {
         // Finalize any pending route
         this.finalizePendingRoute();
 
         // Start building new route
-        this.currentRouteBuilder = { condition };
+        this.currentRouteBuilder = name !== undefined ? { condition, name } : { condition };
         return this;
     }
 
@@ -148,23 +142,15 @@ export class Router extends Component {
     /**
      * Adds a default/otherwise route for unmatched conditions
      *
+     * @param name - Optional display name for the default route (e.g., "error")
      * @returns This router instance for method chaining
-     *
-     * @example
-     * ```typescript
-     * router
-     *   .when("${header.type} == 'A'")
-     *   .to(componentA)
-     *   .otherwise()
-     *   .to(defaultComponent);
-     * ```
      */
-    public otherwise(): this {
+    public otherwise(name?: string): this {
         // Finalize any pending route
         this.finalizePendingRoute();
 
         // Start building default route (no condition)
-        this.currentRouteBuilder = { condition: "" };
+        this.currentRouteBuilder = name !== undefined ? { condition: "", name } : { condition: "" };
         return this;
     }
 

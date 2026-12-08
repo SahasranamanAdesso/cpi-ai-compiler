@@ -11,6 +11,8 @@ import { JdbcCall } from '../model/JdbcCall';
 import { ProcessDirectCall } from '../model/ProcessDirectCall';
 import { HttpCall } from '../model/HttpCall';
 import { ProcessCall } from '../model/ProcessCall';
+import { GroovyScript } from '../model/GroovyScript';
+import { validateGroovyGenerationOptions } from '../model/GroovyScriptGenerator';
 import { isValidXmlNCName } from '../utils/XmlName';
 
 /**
@@ -251,6 +253,7 @@ function checkAdapterOutput(adapter: any, direction: 'Sender' | 'Receiver', labe
  * that is actually configured in the flow
  */
 function isFlowEndpoint(flow: IFlow, target: string): boolean {
+    if (target === 'EndEvent' || target === 'StartEvent') return true;
     if (target === 'sender' && flow.getSender()) return true;
     if (target === 'receiver' && flow.getReceiver()) return true;
     return false;
@@ -524,7 +527,58 @@ export function validate(flow: IFlow): ValidationResult {
 
     // Resource validation
     const resources = flow.getResources();
-    const resourceNames = new Set(resources.map(r => r.name));
+    const seenResources = new Set<string>();
+    const groovyResourceNames = new Set<string>();
+
+    resources.forEach(r => {
+        const key = `${r.type}:${r.name}`;
+        if (seenResources.has(key)) {
+            errors.push({
+                severity: 'error',
+                code: 'RS-001',
+                message: `Duplicate resource "${r.type}/${r.name}" in iFlow resources`
+            });
+        }
+        seenResources.add(key);
+        if (r.type === 'groovy') {
+            groovyResourceNames.add(r.name);
+        }
+    });
+
+    // GroovyScript validation (script filename + optional scriptConfig + resource check)
+    allComponents.forEach(component => {
+        if (component instanceof GroovyScript) {
+            const scriptName = component.getScriptName();
+            if (!scriptName || scriptName.trim().length === 0 || !scriptName.endsWith('.groovy')) {
+                errors.push({
+                    severity: 'error',
+                    code: 'GR-001',
+                    message: `GroovyScript "${component.id}" has invalid scriptName ${JSON.stringify(scriptName)} (must be a non-empty ".groovy" filename)`,
+                    component: component.id
+                });
+            } else if (!groovyResourceNames.has(scriptName)) {
+                warnings.push({
+                    severity: 'warning',
+                    code: 'GR-002',
+                    message: `GroovyScript "${component.id}" references "${scriptName}", which is not attached in flow resources[]`,
+                    component: component.id
+                });
+            }
+
+            if (component.scriptConfig) {
+                try {
+                    validateGroovyGenerationOptions(component.scriptConfig);
+                } catch (err) {
+                    errors.push({
+                        severity: 'error',
+                        code: 'GR-003',
+                        message: `GroovyScript "${component.id}" has invalid script/MPL configuration: ${err instanceof Error ? err.message : String(err)}`,
+                        component: component.id
+                    });
+                }
+            }
+        }
+    });
 
     // Check for orphaned components (not connected)
     if (components.length > 0) {
@@ -534,6 +588,8 @@ export function validate(flow: IFlow): ValidationResult {
             connectedIds.add(c.from.id);
             connectedIds.add(c.to.id);
         });
+        flow.getStartTargets().forEach(c => connectedIds.add(c.id));
+        flow.getEndTargets().forEach(c => connectedIds.add(c.id));
 
         // For flows with sender/receiver but no explicit connections,
         // all components are implicitly connected through the flow entry/exit points

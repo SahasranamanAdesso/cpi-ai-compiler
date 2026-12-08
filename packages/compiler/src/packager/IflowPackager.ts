@@ -279,8 +279,18 @@ export class IflowPackager {
      */
     private packageResources(flowDir: string, resources: Resource[]): void {
         const resourcesBaseDir = path.join(flowDir, 'src', 'main', 'resources');
+        const seenResources = new Set<string>();
 
         resources.forEach(resource => {
+            if (!resource.name || resource.name.includes('..') || path.isAbsolute(resource.name)) {
+                throw new Error(`Invalid resource name: ${JSON.stringify(resource.name)}`);
+            }
+            const resourceKey = `${resource.type}:${resource.name}`;
+            if (seenResources.has(resourceKey)) {
+                throw new Error(`Duplicate resource collision during packaging: ${resource.type}/${resource.name}`);
+            }
+            seenResources.add(resourceKey);
+
             // Determine target directory based on resource type
             let targetDir: string;
 
