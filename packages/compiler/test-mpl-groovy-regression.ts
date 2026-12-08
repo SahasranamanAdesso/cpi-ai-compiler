@@ -513,6 +513,151 @@ async function main(): Promise<void> {
         assert(refServiceTasks === genServiceTasks, `same number of ServiceTasks as reference (${refServiceTasks} vs ${genServiceTasks})`);
     }
 
+    // ------------------------------------------------------------------
+    // 8. LLM shorthand normalization (sourceField/keyExpression/targetProperty,
+    //    field1/field2, binary expression, string outputFields, deduplication)
+    // ------------------------------------------------------------------
+    console.log('\n[8] LLM shorthand normalization & property persistence');
+    const llmShorthandFlow = fromJson({
+        name: 'CurrencyConverterLlmShorthand',
+        sender: { type: 'HTTPS', config: { address: '/currency' } },
+        components: [
+            {
+                id: 'validateInput',
+                type: 'GroovyScript',
+                config: {
+                    name: 'Validate Input',
+                    scriptName: 'validateInput.groovy',
+                    inputValidation: {
+                        requiredParams: ['amount', 'currencySource', 'currencyTarget'],
+                        urlDecode: true,
+                        rejectEmpty: true,
+                        successIndicator: 'success',
+                        logToMpl: true,
+                        mplCustomHeaders: ['amount', 'currencySource', 'currencyTarget'],
+                        setHeaders: ['amount', 'currencySource', 'currencyTarget'] as any
+                    }
+                }
+            },
+            {
+                id: 'routerValidation',
+                type: 'Router',
+                config: {
+                    name: 'Check Input Validity',
+                    routes: [{ name: 'invalidInput', condition: "${property.error} = 'true'", target: 'errorResponse' }],
+                    defaultRoute: { name: 'validInput', target: 'httpCall' }
+                }
+            },
+            {
+                id: 'errorResponse',
+                type: 'ContentModifier',
+                config: {
+                    name: 'Build Input Error Response',
+                    headers: [{ name: 'Content-Type', value: 'application/json' }],
+                    bodyType: 'expression',
+                    wrapContent: '{"error": true, "message": "${property.errorMessage}"}'
+                }
+            },
+            {
+                id: 'httpCall',
+                type: 'HttpCall',
+                config: {
+                    name: 'Get Exchange Rate',
+                    url: 'https://open.er-api.com/v6/latest/${header.currencySource}',
+                    method: 'GET',
+                    authentication: 'None',
+                    throwExceptionOnFailure: false
+                }
+            },
+            {
+                id: 'processResponse',
+                type: 'GroovyScript',
+                config: {
+                    name: 'Process Exchange Rate Response',
+                    scriptName: 'processResponse.groovy',
+                    responseProcessing: {
+                        parseJsonAsReader: true,
+                        statusCheck: { field: 'result', successValue: 'success', errorDetailField: 'error-type' },
+                        mapLookups: [
+                            { sourceField: 'rates', keyExpression: '${header.currencyTarget}', targetProperty: 'rate' } as any
+                        ],
+                        calculations: [
+                            { operation: 'multiply', field1: '${header.amount}', field2: '${property.rate}', targetProperty: 'convertedAmount' } as any
+                        ],
+                        outputFields: ['convertedAmount', 'rate'] as any,
+                        errorProperty: 'error',
+                        errorMessageProperty: 'errorMessage',
+                        successHeader: 'success',
+                        logToMpl: true,
+                        mplCustomHeaders: ['convertedAmount', 'rate', 'error', 'errorMessage']
+                    }
+                }
+            },
+            {
+                id: 'routerResult',
+                type: 'Router',
+                config: {
+                    name: 'Check API Result',
+                    routes: [{ name: 'apiError', condition: "${property.error} = 'true'", target: 'apiErrorResponse' }],
+                    defaultRoute: { name: 'apiSuccess', target: 'successResponse' }
+                }
+            },
+            {
+                id: 'apiErrorResponse',
+                type: 'ContentModifier',
+                config: {
+                    name: 'Build API Error Response',
+                    headers: [{ name: 'Content-Type', value: 'application/json' }],
+                    bodyType: 'expression',
+                    wrapContent: '{"error": true, "message": "${property.errorMessage}"}'
+                }
+            },
+            {
+                id: 'successResponse',
+                type: 'ContentModifier',
+                config: {
+                    name: 'Build Conversion Response',
+                    headers: [{ name: 'Content-Type', value: 'application/json' }],
+                    bodyType: 'expression',
+                    wrapContent: '{"amount":"${header.amount}","rate":"${property.rate}","convertedAmount":"${property.convertedAmount}"}'
+                }
+            }
+        ],
+        connections: [
+            { from: 'sender', to: 'validateInput' },
+            { from: 'validateInput', to: 'routerValidation' },
+            { from: 'routerValidation', to: 'errorResponse' },
+            { from: 'routerValidation', to: 'httpCall' },
+            { from: 'errorResponse', to: 'EndEvent' },
+            { from: 'httpCall', to: 'processResponse' },
+            { from: 'processResponse', to: 'routerResult' },
+            { from: 'routerResult', to: 'apiErrorResponse' },
+            { from: 'routerResult', to: 'successResponse' },
+            { from: 'apiErrorResponse', to: 'EndEvent' },
+            { from: 'successResponse', to: 'EndEvent' }
+        ]
+    });
+
+    const llmVal = validate(llmShorthandFlow);
+    assert(llmVal.valid, `LLM shorthand flow validates cleanly (${JSON.stringify(llmVal.errors)})`);
+    const llmZipBuffer = await compileToZip(llmShorthandFlow);
+    const llmScript1 = (readZipEntry(llmZipBuffer, 'src/main/resources/script/validateInput.groovy') || Buffer.from('')).toString('utf8');
+    const llmScript2 = (readZipEntry(llmZipBuffer, 'src/main/resources/script/processResponse.groovy') || Buffer.from('')).toString('utf8');
+    assert((llmScript1.match(/addCustomHeaderProperty\("error"/g) || []).length === 1, 'validateInput deduplicates auto-logged MPL header "error"');
+    assert(llmScript2.includes('message.getHeader("currencyTarget"') && llmScript2.includes('message.setProperty("rate"'), 'processResponse resolves header lookup key and persists lookup rate property');
+    assert(llmScript2.includes('computedFields.each { k, v -> message.setProperty('), 'processResponse persists calculated fields to exchange properties');
+    assert((llmScript2.match(/addCustomHeaderProperty\("error"/g) || []).length === 1, 'processResponse deduplicates auto-logged MPL header "error"');
+    assert(llmScript2.includes('addCustomHeaderProperty("convertedAmount"') && llmScript2.includes('addCustomHeaderProperty("rate"'), 'processResponse logs calculated/lookup custom MPL headers');
+
+    const exprCalcScript = generateGroovyScript({
+        responseProcessing: {
+            calculations: [
+                { targetProperty: 'totalCost', expression: 'amount * rate' } as any
+            ]
+        }
+    });
+    assert(exprCalcScript.includes('computedFields["totalCost"] = leftDec.multiply(rightDec, MathContext.DECIMAL128)'), 'binary expression calculation parses into BigDecimal multiply');
+
     console.log(`\n=== ${failures === 0 ? 'ALL TESTS PASSED' : `${failures} FAILURE(S)`} ===`);
     process.exit(failures === 0 ? 0 : 1);
 }

@@ -77,9 +77,9 @@ export interface GroovyInputValidationConfig {
     /** Reject empty/whitespace-only values for requiredParams (default: true). */
     rejectEmpty?: boolean;
     /** Store extracted parameters as Camel message headers (default: true). */
-    setHeaders?: boolean;
+    setHeaders?: boolean | string[];
     /** Store extracted parameters as exchange properties (default: true). */
-    setProperties?: boolean;
+    setProperties?: boolean | string[];
     /** Exchange property name for boolean-string error flag (default: "error"). */
     errorProperty?: string;
     /** Exchange property name for error details (default: "errorMessage"). */
@@ -94,7 +94,7 @@ export interface GroovyInputValidationConfig {
 
 export interface GroovyOperandRef {
     /** Where to read the numeric operand from. */
-    source: 'property' | 'header' | 'responseField' | 'variable' | 'constant';
+    source: 'property' | 'header' | 'responseField' | 'variable' | 'constant' | 'auto';
     /** Property name, header name, dot-path inside parsed JSON response, Groovy variable, or numeric literal. */
     key: string;
 }
@@ -104,8 +104,10 @@ export interface GroovyResponseMapLookup {
     variableName: string;
     /** Field in parsed JSON response map holding the lookup dictionary (e.g. "rates"). */
     responseMapField: string;
-    /** Exchange property holding the lookup key (e.g. "currencySource"). */
+    /** Exchange property (or header if keySource="header") holding the lookup key (e.g. "currencySource"). */
     keyProperty: string;
+    /** Whether keyProperty comes from exchange property (default, falls back to header) or Camel header. */
+    keySource?: 'property' | 'header';
     /** Uppercase the key before lookup (default: false). */
     caseInsensitive?: boolean;
     /** Optional response field holding a base key that maps to BigDecimal.ONE (e.g. "base_code"). */
@@ -360,6 +362,149 @@ export function normalizeGroovyAssignments(input: GroovyAssignmentInput | undefi
     });
 }
 
+function normalizeOperandRef(raw: any, knownLookupVars: Set<string>): GroovyOperandRef | undefined {
+    if (raw === undefined || raw === null) {
+        return undefined;
+    }
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return undefined;
+        }
+        const tpl = parseTemplateExpression(trimmed);
+        if (tpl && (tpl.source === 'header' || tpl.source === 'property')) {
+            return { source: tpl.source, key: tpl.key };
+        }
+        if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+            return { source: 'constant', key: trimmed };
+        }
+        const cleanVar = trimmed.replace(/[^A-Za-z0-9_]/g, '');
+        if (knownLookupVars.has(cleanVar)) {
+            return { source: 'variable', key: cleanVar };
+        }
+        return { source: 'auto', key: trimmed };
+    }
+    if (typeof raw === 'object' && raw.key !== undefined) {
+        const source = raw.source || 'property';
+        return { source, key: String(raw.key).trim() };
+    }
+    return undefined;
+}
+
+function parseSimpleBinaryExpression(expr: string, knownLookupVars: Set<string>): {
+    operation: GroovyCalculationConfig['operation'];
+    left: GroovyOperandRef;
+    right: GroovyOperandRef;
+} | undefined {
+    const match = expr.trim().match(/^(.+?)\s*([*/+-])\s*(.+)$/);
+    if (!match) {
+        return undefined;
+    }
+    const opMap: Record<string, GroovyCalculationConfig['operation']> = {
+        '*': 'multiply',
+        '/': 'divide',
+        '+': 'add',
+        '-': 'subtract'
+    };
+    const left = normalizeOperandRef(match[1], knownLookupVars);
+    const right = normalizeOperandRef(match[3], knownLookupVars);
+    if (!left || !right) {
+        return undefined;
+    }
+    return { operation: opMap[match[2]], left, right };
+}
+
+/**
+ * Normalizes LLM shorthand variants inside `responseProcessing` (e.g. `targetProperty`,
+ * `sourceField`/`keyExpression`, `field1`/`field2`, binary `expression`, or string `outputFields`)
+ * into canonical `GroovyResponseProcessingConfig` structures before validation and code generation.
+ */
+export function normalizeResponseProcessingConfig(raw: GroovyResponseProcessingConfig): GroovyResponseProcessingConfig {
+    if (!raw || typeof raw !== 'object') {
+        return raw;
+    }
+
+    const rawLookups = Array.isArray(raw.mapLookups) ? raw.mapLookups : undefined;
+    const normalizedLookups: GroovyResponseMapLookup[] | undefined = rawLookups?.map((entry: any) => {
+        if (!entry || typeof entry !== 'object') {
+            return entry;
+        }
+        const variableName = String(entry.variableName ?? entry.targetProperty ?? entry.name ?? '').trim();
+        const responseMapField = String(entry.responseMapField ?? entry.sourceField ?? entry.mapField ?? '').trim();
+        let keyProperty = entry.keyProperty !== undefined ? String(entry.keyProperty).trim() : '';
+        let keySource: 'property' | 'header' | undefined = entry.keySource;
+
+        if (!keyProperty && typeof entry.keyExpression === 'string') {
+            const expr = parseTemplateExpression(entry.keyExpression);
+            if (expr && (expr.source === 'header' || expr.source === 'property')) {
+                keyProperty = expr.key;
+                keySource = expr.source;
+            } else {
+                keyProperty = entry.keyExpression.trim();
+            }
+        }
+
+        return {
+            ...entry,
+            variableName,
+            responseMapField,
+            keyProperty,
+            ...(keySource ? { keySource } : {})
+        };
+    });
+
+    const knownLookupVars = new Set(
+        (normalizedLookups || []).map(l => l.variableName).filter(Boolean)
+    );
+
+    const rawCalcs = Array.isArray(raw.calculations) ? raw.calculations : undefined;
+    const normalizedCalcs: GroovyCalculationConfig[] | undefined = rawCalcs?.map((entry: any) => {
+        if (!entry || typeof entry !== 'object') {
+            return entry;
+        }
+        const outputField = String(entry.outputField ?? entry.targetProperty ?? entry.name ?? '').trim();
+        let operation = entry.operation ?? entry.op;
+        let left = normalizeOperandRef(entry.left ?? entry.field1, knownLookupVars);
+        let right = normalizeOperandRef(entry.right ?? entry.field2, knownLookupVars);
+
+        if ((!operation || !left || !right) && typeof entry.expression === 'string') {
+            const parsed = parseSimpleBinaryExpression(entry.expression, knownLookupVars);
+            if (parsed) {
+                operation = operation || parsed.operation;
+                left = left || parsed.left;
+                right = right || parsed.right;
+            }
+        }
+
+        return {
+            ...entry,
+            outputField,
+            operation,
+            left: left as GroovyOperandRef,
+            right: right as GroovyOperandRef
+        };
+    });
+
+    const rawOutputs = Array.isArray(raw.outputFields) ? raw.outputFields : undefined;
+    const normalizedOutputs: GroovyResponseOutputField[] | undefined = rawOutputs?.map((entry: any) => {
+        if (typeof entry === 'string') {
+            const k = entry.trim();
+            return { outputField: k, source: 'variable' as const, key: k };
+        }
+        if (entry && typeof entry === 'object' && entry.outputField === undefined && typeof entry.name === 'string') {
+            return { ...entry, outputField: entry.name };
+        }
+        return entry;
+    });
+
+    return {
+        ...raw,
+        ...(normalizedLookups !== undefined ? { mapLookups: normalizedLookups } : {}),
+        ...(normalizedCalcs !== undefined ? { calculations: normalizedCalcs } : {}),
+        ...(normalizedOutputs !== undefined ? { outputFields: normalizedOutputs } : {})
+    };
+}
+
 /**
  * Validates Groovy generation options eagerly so invalid schemas fail fast
  * in `fromJson()` / `createComponent()` / `GroovyScript`.
@@ -396,12 +541,22 @@ export function validateGroovyGenerationOptions(options: GroovyScriptGenerationO
     }
 
     if (options.responseProcessing !== undefined) {
-        const rp = options.responseProcessing;
-        if (!rp || typeof rp !== 'object') {
+        if (!options.responseProcessing || typeof options.responseProcessing !== 'object') {
             throw new Error('responseProcessing must be an object');
         }
+        const rp = normalizeResponseProcessingConfig(options.responseProcessing);
         if (rp.requiredProperties !== undefined && !Array.isArray(rp.requiredProperties)) {
             throw new Error('responseProcessing.requiredProperties must be an array of strings');
+        }
+        if (rp.mapLookups !== undefined) {
+            if (!Array.isArray(rp.mapLookups)) {
+                throw new Error('responseProcessing.mapLookups must be an array');
+            }
+            rp.mapLookups.forEach((lookup, idx) => {
+                if (!lookup?.variableName || !lookup?.responseMapField || !lookup?.keyProperty) {
+                    throw new Error(`responseProcessing.mapLookups[${idx}] requires variableName, responseMapField, and keyProperty`);
+                }
+            });
         }
         if (rp.calculations !== undefined) {
             if (!Array.isArray(rp.calculations)) {
@@ -494,8 +649,10 @@ function generateInputValidationScript(
 ): string {
     const sourceHeader = config.sourceHeader || 'CamelHttpQuery';
     const requiredParams = config.requiredParams.map(p => p.trim());
+    const extraArrayHeaders = Array.isArray(config.setHeaders) ? config.setHeaders.map(p => String(p).trim()).filter(Boolean) : [];
+    const extraArrayProps = Array.isArray(config.setProperties) ? config.setProperties.map(p => String(p).trim()).filter(Boolean) : [];
     const optionalParams = (config.optionalParams || []).map(p => p.trim());
-    const allParams = Array.from(new Set([...requiredParams, ...optionalParams]));
+    const allParams = Array.from(new Set([...requiredParams, ...optionalParams, ...extraArrayHeaders, ...extraArrayProps]));
     const urlDecode = config.urlDecode !== false;
     const rejectEmpty = config.rejectEmpty !== false;
     const writeHeaders = config.setHeaders !== false;
@@ -507,10 +664,23 @@ function generateInputValidationScript(
     const requiredListLiteral = `[${requiredParams.map(p => `"${escapeGroovyString(p)}"`).join(', ')}]`;
     const allListLiteral = `[${allParams.map(p => `"${escapeGroovyString(p)}"`).join(', ')}]`;
 
+    const autoLoggedNames = logToMpl
+        ? new Set<string>([...allParams, errorProp, errorMsgProp, ...(config.successIndicator ? [config.successIndicator] : [])])
+        : new Set<string>();
+    const seenMplNames = new Set<string>();
     const combinedMpl = [
         ...normalizeMplCustomHeaders(config.mplCustomHeaders),
         ...extraMplHeaders
-    ];
+    ].filter(h => {
+        if (h.source === 'auto' && autoLoggedNames.has(h.name)) {
+            return false;
+        }
+        if (seenMplNames.has(h.name)) {
+            return false;
+        }
+        seenMplNames.add(h.name);
+        return true;
+    });
 
     const lines: string[] = [
         'import com.sap.gateway.ip.core.customdev.util.Message'
@@ -645,6 +815,8 @@ function buildOperandGroovyExpr(op: GroovyOperandRef): string {
             return `${op.key.replace(/[^A-Za-z0-9_]/g, '')}?.toString()`;
         case 'constant':
             return `"${k}"`;
+        case 'auto':
+            return `(message.getProperty("${k}")?.toString()?.trim() ?: message.getHeader("${k}", String)?.toString()?.trim())`;
     }
 }
 
@@ -655,11 +827,12 @@ function buildOperandGroovyExpr(op: GroovyOperandRef): string {
  * (generalized from Russhard_CurrencyConverter/script2.groovy).
  */
 function generateResponseProcessingScript(
-    config: GroovyResponseProcessingConfig,
+    rawConfig: GroovyResponseProcessingConfig,
     extraHeaders: NormalizedMplHeader[],
     extraProps: NormalizedMplHeader[],
     extraMplHeaders: NormalizedMplHeader[]
 ): string {
+    const config = normalizeResponseProcessingConfig(rawConfig);
     const parseAsReader = config.parseJsonAsReader !== false;
     const errorProp = config.errorProperty || 'error';
     const errorMsgProp = config.errorMessageProperty || 'errorMessage';
@@ -670,10 +843,23 @@ function generateResponseProcessingScript(
     const mapLookups = config.mapLookups || [];
     const calculations = config.calculations || [];
     const outputFields = config.outputFields;
+    const autoLoggedNames = logToMpl
+        ? new Set<string>([successHeader, errorProp, errorMsgProp])
+        : new Set<string>();
+    const seenMplNames = new Set<string>();
     const combinedMpl = [
         ...normalizeMplCustomHeaders(config.mplCustomHeaders),
         ...extraMplHeaders
-    ];
+    ].filter(h => {
+        if (h.source === 'auto' && autoLoggedNames.has(h.name)) {
+            return false;
+        }
+        if (seenMplNames.has(h.name)) {
+            return false;
+        }
+        seenMplNames.add(h.name);
+        return true;
+    });
 
     const lines: string[] = [
         'import com.sap.gateway.ip.core.customdev.util.Message',
@@ -766,7 +952,10 @@ function generateResponseProcessingScript(
         for (const lookup of mapLookups) {
             const varName = lookup.variableName.replace(/[^A-Za-z0-9_]/g, '');
             const mapExpr = buildResponseFieldAccess('apiResponse', lookup.responseMapField);
-            const rawKeyExpr = `message.getProperty("${escapeGroovyString(lookup.keyProperty)}")?.toString()?.trim()`;
+            const quotedLookupKey = escapeGroovyString(lookup.keyProperty);
+            const rawKeyExpr = lookup.keySource === 'header'
+                ? `(message.getHeader("${quotedLookupKey}", String)?.toString()?.trim() ?: message.getProperty("${quotedLookupKey}")?.toString()?.trim())`
+                : `(message.getProperty("${quotedLookupKey}")?.toString()?.trim() ?: message.getHeader("${quotedLookupKey}", String)?.toString()?.trim())`;
             const keyExpr = lookup.caseInsensitive ? `${rawKeyExpr}?.toUpperCase(Locale.ROOT)` : rawKeyExpr;
             const notFoundErr = escapeGroovyString(lookup.notFoundErrorType || 'unsupported-code');
 
@@ -785,6 +974,8 @@ function generateResponseProcessingScript(
             }
             lines.push(`                if (${varName} == null) {`);
             lines.push(`                    errorType = "${notFoundErr}"`);
+            lines.push('                } else {');
+            lines.push(`                    message.setProperty("${escapeGroovyString(varName)}", ${varName}.toString())`);
             lines.push('                }');
             lines.push('            }');
             lines.push('        }');
@@ -831,13 +1022,14 @@ function generateResponseProcessingScript(
         }
 
         lines.push('        if (errorType == null) {');
+        lines.push('            computedFields.each { k, v -> message.setProperty(k.toString(), v?.toString() ?: "") }');
         if (outputFields && outputFields.length > 0) {
             lines.push('            Map<String, Object> resultPayload = [:]');
             for (const f of outputFields) {
                 const outK = escapeGroovyString(f.outputField);
                 if (f.source === 'variable') {
                     const cleanVar = f.key.replace(/[^A-Za-z0-9_]/g, '');
-                    lines.push(`            resultPayload["${outK}"] = computedFields.containsKey("${escapeGroovyString(f.key)}") ? computedFields["${escapeGroovyString(f.key)}"] : ${declaredLookupVars.includes(cleanVar) ? cleanVar : 'null'}`);
+                    lines.push(`            resultPayload["${outK}"] = computedFields.containsKey("${escapeGroovyString(f.key)}") ? computedFields["${escapeGroovyString(f.key)}"] : ${declaredLookupVars.includes(cleanVar) ? cleanVar : `message.getProperty("${escapeGroovyString(f.key)}")`}`);
                 } else {
                     lines.push(`            resultPayload["${outK}"] = ${buildOperandGroovyExpr(f)}`);
                 }
