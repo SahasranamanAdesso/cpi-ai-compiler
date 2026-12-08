@@ -1,4 +1,12 @@
 import { Component } from "./Component";
+import {
+    GroovyScriptGenerationOptions,
+    MplCustomHeaderInput,
+    GroovyInputValidationConfig,
+    GroovyResponseProcessingConfig,
+    generateGroovyScript,
+    validateGroovyGenerationOptions
+} from "./GroovyScriptGenerator";
 
 /**
  * GroovyScript - User-friendly API for SAP Groovy Script component
@@ -10,88 +18,43 @@ import { Component } from "./Component";
  * - BPMN element: <callActivity activityType="Script">
  * - SAP uses subActivityType="GroovyScript" to distinguish from JavaScript
  * - Requires external .groovy file packaged in script/ directory
- * - Script has access to message context, headers, properties
+ * - Script has access to message context, headers, properties, and MPL messageLogFactory
  *
  * Architecture:
  * - This class extends Component with Groovy-specific defaults
  * - Registry metadata provides BPMN mapping and SAP properties
  * - Resource packaging handled by IflowPackager
- *
- * SAP-compatible metadata (verified against IPRO_PRODUCT_HTTP export):
- * - Property key is "script" (NOT "scriptReference")
- * - activityType: "Script" (NOT "ScriptCollection")
- * - subActivityType: "GroovyScript"
- * - componentVersion: "1.1"
- * - cmdVariantUri: ctype::FlowstepVariant/cname::GroovyScript/version::1.1.2
- *
- * Example usage:
- * ```typescript
- * const transform = new GroovyScript(
- *     "Transform Order",
- *     "transformOrder.groovy"
- * );
- * ```
- *
- * Generated BPMN:
- * ```xml
- * <bpmn2:callActivity id="Script_1" name="Transform Order">
- *   <bpmn2:extensionElements>
- *     <ifl:property>
- *       <key>activityType</key>
- *       <value>Script</value>
- *     </ifl:property>
- *     <ifl:property>
- *       <key>subActivityType</key>
- *       <value>GroovyScript</value>
- *     </ifl:property>
- *     <ifl:property>
- *       <key>script</key>
- *       <value>transformOrder.groovy</value>
- *     </ifl:property>
- *   </bpmn2:extensionElements>
- * </bpmn2:callActivity>
- * ```
+ * - Optional scriptConfig / generatedScriptContent allows declarative generation of
+ *   MPL custom headers, input validation, and downstream response processing without
+ *   polluting BPMN <ifl:property> elements
  */
 export class GroovyScript extends Component {
 
-    /**
-     * Creates a new Groovy Script component
-     *
-     * @param name - Human-readable name for this script step
-     * @param scriptName - Filename of the Groovy script (e.g., "transform.groovy")
-     * @param additionalProperties - Optional additional SAP properties
-     * @param id - Optional component ID (auto-generated if not provided)
-     *
-     * @example
-     * ```typescript
-     * // Basic usage
-     * const script = new GroovyScript(
-     *     "Transform Message",
-     *     "transform.groovy"
-     * );
-     *
-     * // With additional properties
-     * const script = new GroovyScript(
-     *     "Transform Message",
-     *     "transform.groovy",
-     *     { description: "Transforms order XML to JSON" }
-     * );
-     * ```
-     */
+    /** Optional declarative script generation / MPL instrumentation config (never serialized to BPMN properties). */
+    public readonly scriptConfig?: GroovyScriptGenerationOptions;
+
+    /** Optional inline/generated script content attached directly to this component. */
+    public readonly scriptContent?: string;
+
     constructor(
         name: string,
         scriptName: string,
         additionalProperties: Record<string, any> = {},
-        id?: string
+        id?: string,
+        scriptConfig?: GroovyScriptGenerationOptions,
+        scriptContent?: string
     ) {
         // Use provided ID or generate unique ID
         const componentId = id || `Script_${Date.now()}`;
+
+        // Strip any accidental "script/" prefix from BPMN property — SAP expects bare filename.
+        const cleanScriptName = scriptName.replace(/^\/?script\//, '');
 
         // SAP property key is "script" NOT "scriptReference"
         // Evidence: IPRO_PRODUCT_HTTP.iflw line 739
         // Script value is filename only, NOT full path
         const properties = {
-            script: scriptName,
+            script: cleanScriptName,
             ...additionalProperties
         };
 
@@ -99,6 +62,87 @@ export class GroovyScript extends Component {
         // Registry metadata will inject: activityType="Script", subActivityType="GroovyScript",
         // cmdVariantUri, componentVersion, scriptFunction, scriptBundleId
         super(componentId, name, "ScriptCollection", properties);
+
+        if (scriptConfig) {
+            validateGroovyGenerationOptions(scriptConfig);
+            this.scriptConfig = scriptConfig;
+        }
+        this.scriptContent = scriptContent;
+    }
+
+    /**
+     * Convenience factory for a GroovyScript step that logs SAP CPI MPL custom headers
+     * (and optionally sets Camel message headers and exchange properties).
+     */
+    static withMplHeaders(
+        name: string,
+        scriptName: string,
+        mplCustomHeaders: MplCustomHeaderInput,
+        options: Omit<GroovyScriptGenerationOptions, 'mplCustomHeaders'> = {},
+        id?: string
+    ): GroovyScript {
+        return new GroovyScript(name, scriptName, {}, id, {
+            ...options,
+            mplCustomHeaders
+        });
+    }
+
+    /**
+     * Convenience factory for a reusable query-parameter input-validation Groovy step.
+     */
+    static inputValidator(
+        name: string,
+        scriptName: string,
+        inputValidation: GroovyInputValidationConfig,
+        options: Omit<GroovyScriptGenerationOptions, 'inputValidation'> = {},
+        id?: string
+    ): GroovyScript {
+        return new GroovyScript(name, scriptName, {}, id, {
+            ...options,
+            inputValidation
+        });
+    }
+
+    /**
+     * Convenience factory for a reusable downstream JSON response-processing Groovy step.
+     */
+    static responseProcessor(
+        name: string,
+        scriptName: string,
+        responseProcessing: GroovyResponseProcessingConfig,
+        options: Omit<GroovyScriptGenerationOptions, 'responseProcessing'> = {},
+        id?: string
+    ): GroovyScript {
+        return new GroovyScript(name, scriptName, {}, id, {
+            ...options,
+            responseProcessing
+        });
+    }
+
+    /**
+     * Returns true if this component carries declarative script generation or inline content.
+     */
+    public hasScriptGenerationConfig(): boolean {
+        return !!(this.scriptContent || (this.scriptConfig && (
+            this.scriptConfig.mplCustomHeaders !== undefined ||
+            this.scriptConfig.setHeaders !== undefined ||
+            this.scriptConfig.setProperties !== undefined ||
+            this.scriptConfig.inputValidation !== undefined ||
+            this.scriptConfig.responseProcessing !== undefined
+        )));
+    }
+
+    /**
+     * Generates the Groovy script body when `scriptConfig` or `scriptContent` is set.
+     */
+    public generateScript(): string | undefined {
+        if (this.scriptContent) {
+            return this.scriptContent;
+        }
+        if (this.scriptConfig) {
+            return generateGroovyScript(this.scriptConfig);
+        }
+        return undefined;
     }
 
     /**
@@ -108,6 +152,14 @@ export class GroovyScript extends Component {
      */
     public getScriptName(): string {
         return this.properties.script as string;
+    }
+
+    /**
+     * Updates the script filename (used when disambiguating colliding generated script names).
+     * @internal
+     */
+    public setScriptName(scriptName: string): void {
+        this.properties.script = scriptName.replace(/^\/?script\//, '');
     }
 
     /**

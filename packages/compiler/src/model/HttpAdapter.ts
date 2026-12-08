@@ -276,6 +276,8 @@ export class HttpAdapter {
         timeout?: number;
         allowedResponseHeaders?: string;
         allowedRequestHeaders?: string;
+        /** Whether HTTP 4xx/5xx responses throw a Camel exception (default: true). Set false to inspect error bodies in Groovy. */
+        throwExceptionOnFailure?: boolean;
         /** Receiver system name -- shown as the receiver participant's name
          *  in the diagram (e.g. "CAP"). Defaults to "Receiver". */
         system?: string;
@@ -283,6 +285,9 @@ export class HttpAdapter {
         const displayName = config.name || "HTTP Receiver";
         const channelName = toXmlTechnicalName(displayName, "HTTP_Receiver");
         const { withoutQuery, query } = splitAddressForHttpReceiver(config.url);
+        const throwOnFailure = config.throwExceptionOnFailure === undefined
+            ? "true"
+            : String(config.throwExceptionOnFailure);
 
         return new HttpAdapter(
             channelName,  // Use NCName for messageFlow name attribute
@@ -319,7 +324,7 @@ export class HttpAdapter {
                 providerName: "",
                 allowedRequestHeaders: config.allowedRequestHeaders || "*",
                 httpShouldSendBody: "false",
-                throwExceptionOnFailure: "true",
+                throwExceptionOnFailure: throwOnFailure,
                 proxyType: "default",
                 componentVersion: majorMinor(HTTP_RECEIVER_VERSION),
                 retryIteration: "1",

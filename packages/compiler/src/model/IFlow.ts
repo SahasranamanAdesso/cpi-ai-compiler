@@ -87,6 +87,20 @@ export class IFlow {
     private canonicalIdMap?: Map<string, Component>;
 
     /**
+     * Explicit start-event target components (from StartEvent/sender connections).
+     * Kept separate from `connections` so `getConnections()` remains strictly
+     * component-to-component for backward compatibility.
+     */
+    private readonly startTargets: Component[] = [];
+
+    /**
+     * Explicit end-event source components (from EndEvent/receiver connections).
+     * Enables multi-branch flows (e.g. success + error branches) to wire every
+     * terminal node/gateway directly into EndEvent_2.
+     */
+    private readonly endTargets: Component[] = [];
+
+    /**
      * Display names of the main process's Start/End events. SAP's editor
      * numbers them when re-added (evidence: CustomerMasterCAP.zip,
      * StartEvent_35734 name="Start 1"); defaults match a fresh iFlow.
@@ -252,5 +266,39 @@ export class IFlow {
      */
     public resolveCanonicalId(id: string): Component | undefined {
         return this.canonicalIdMap?.get(id);
+    }
+
+    /**
+     * Records an explicit connection from the flow's StartEvent to a component.
+     */
+    public connectFromStart(target: Component): IFlow {
+        if (!this.startTargets.includes(target)) {
+            this.startTargets.push(target);
+        }
+        return this;
+    }
+
+    /**
+     * Records an explicit connection from a component (or gateway) to the flow's EndEvent.
+     */
+    public connectToEnd(source: Component): IFlow {
+        if (!this.endTargets.includes(source)) {
+            this.endTargets.push(source);
+        }
+        return this;
+    }
+
+    /**
+     * Gets explicit start-event target components (empty when start is implicit).
+     */
+    public getStartTargets(): Component[] {
+        return this.startTargets;
+    }
+
+    /**
+     * Gets explicit end-event source components (empty when end is implicit).
+     */
+    public getEndTargets(): Component[] {
+        return this.endTargets;
     }
 }

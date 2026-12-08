@@ -32,12 +32,19 @@ component.properties.bodyType = "constant";
 component.properties.body = "Hello World";
 ```
 
+## GroovyScript, MPL Custom Headers & Error Routing
+
+- **GroovyScript**: `new GroovyScript(name, scriptName, additionalProperties?, id?, scriptConfig?, scriptContent?)` or `GroovyScript.withMplHeaders(...)`, `GroovyScript.inputValidator(...)`, `GroovyScript.responseProcessor(...)`.
+  - Records SAP CPI MPL custom headers via null-safe `def messageLog = messageLogFactory.getMessageLog(message); if (messageLog != null) { messageLog.addCustomHeaderProperty(name, value) }`.
+  - Sets Camel headers (`message.setHeader`) and exchange properties (`message.setProperty`) independently.
+  - Multiple `GroovyScript` steps in one flow are supported; each references a `.groovy` file in `src/main/resources/script/`.
+- **Router**: `new Router(name)` with `.when(condition, routeName?).to(target)` and `.otherwise(defaultName?).to(target)`. Targets may be component IDs, `"EndEvent"`, or `"receiver"`.
+- **HttpCall**: `HttpCall.call(name, { url, method?, authentication?, credentialName?, throwExceptionOnFailure? })`.
+- **ContentModifier**: `createComponent('ContentModifier', { name, bodyType: 'expression' | 'constant', headers: [{ name, value }], properties?: [...], wrapContent? })`.
+
 ## Automatically Added by Compiler
 
-The compiler automatically adds these - DO NOT create them:
-- HTTPS Sender (added automatically)
-- HTTP Receiver (added automatically)
-- Start Event (added automatically)
-- End Event (added automatically)
-
-You only need to add processing components (Content Modifier, etc.).
+The compiler automatically adds these when not explicitly overridden:
+- HTTPS Sender (or configured sender)
+- HTTP Receiver (omitted automatically when using mid-flow `HttpCall`/`JdbcCall`/`ProcessDirectCall` with no flow-level receiver)
+- Start Event and End Event (supports multiple terminal branches into End Event)

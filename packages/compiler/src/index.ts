@@ -52,6 +52,29 @@ export { Resource } from './model/Resource';
 export { Router, Route } from './model/Router';
 export { GroovyScript } from './model/GroovyScript';
 export { GroovyResource } from './model/GroovyResource';
+export type { GroovyResourceOptions } from './model/GroovyResource';
+export {
+    generateGroovyScript,
+    augmentGroovyScriptWithMpl,
+    buildMplLoggingSnippet,
+    normalizeMplCustomHeaders,
+    normalizeGroovyAssignments,
+    validateGroovyGenerationOptions
+} from './model/GroovyScriptGenerator';
+export type {
+    GroovyValueSource,
+    MplCustomHeaderConfig,
+    MplCustomHeaderInput,
+    GroovyAssignmentConfig,
+    GroovyAssignmentInput,
+    GroovyInputValidationConfig,
+    GroovyOperandRef,
+    GroovyResponseMapLookup,
+    GroovyCalculationConfig,
+    GroovyResponseOutputField,
+    GroovyResponseProcessingConfig,
+    GroovyScriptGenerationOptions
+} from './model/GroovyScriptGenerator';
 export { DataStore } from './model/DataStore';
 export { Multicast } from './model/Multicast';
 export { Splitter } from './model/Splitter';

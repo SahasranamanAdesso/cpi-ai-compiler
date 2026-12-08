@@ -63,25 +63,85 @@ export const SupportedComponents: ComponentDefinition[] = [
     {
         type: 'Enricher',
         displayName: 'Content Modifier',
-        description: 'Modifies message body, headers, or properties during flow execution',
+        description: 'Modifies message body, headers, or properties during flow execution (including structured HTTP error responses with CamelHttpResponseCode and CamelHttpResponseText)',
         requiredProperties: [
             {
                 name: 'bodyType',
                 type: 'string',
-                description: 'Type of body modification',
-                exampleValue: 'constant'
+                description: 'Type of body modification ("constant" or "expression")',
+                exampleValue: 'expression'
             },
             {
-                name: 'body',
+                name: 'wrapContent',
                 type: 'string',
-                description: 'Message body content',
-                exampleValue: 'Hello from SAP Integration Suite!'
+                description: 'Message body content or expression (e.g. { "success": false, "message": "${property.errorMessage}" })',
+                exampleValue: '{ "success": false, "message": "${property.errorMessage}" }'
             }
         ],
-        example: `const modifier = new Component("CallActivity_1", "Set Body", "Enricher");
-modifier.properties.bodyType = "constant";
-modifier.properties.body = "Hello from SAP Integration Suite!";
-flow.addComponent(modifier);`
+        example: `createComponent('ContentModifier', {
+  name: 'Error Response',
+  bodyType: 'expression',
+  headers: [
+    { name: 'CamelHttpResponseCode', value: '422' },
+    { name: 'CamelHttpResponseText', value: 'Unprocessable Content' },
+    { name: 'Content-Type', value: 'application/json' }
+  ],
+  wrapContent: '{ "success": false, "message": "\${property.errorMessage}" }'
+})`
+    },
+    {
+        type: 'GroovyScript',
+        displayName: 'Groovy Script',
+        description: 'Executes Groovy scripts with support for SAP CPI MPL custom headers (messageLogFactory.getMessageLog(message) / addCustomHeaderProperty), message headers, exchange properties, reusable query input validation, and downstream JSON response processing.',
+        requiredProperties: [
+            {
+                name: 'scriptName',
+                type: 'string',
+                description: 'Groovy filename packaged under src/main/resources/script/',
+                exampleValue: 'validateInput.groovy'
+            }
+        ],
+        example: `GroovyScript.inputValidator('Validate Input', 'script1.groovy', {
+  requiredParams: ['orderId', 'customerId'],
+  logToMpl: true
+})`
+    },
+    {
+        type: 'Router',
+        displayName: 'Router (Exclusive Gateway)',
+        description: 'Conditional routing based on exchange properties or message headers (e.g. "${property.error} = \'false\'") with explicit default error branch.',
+        requiredProperties: [
+            {
+                name: 'routes',
+                type: 'array',
+                description: 'Conditional routes [{ name?, condition, target }] and defaultRoute { name?, target }',
+                exampleValue: '[{ name: "success", condition: "${property.error} = \'false\'", target: "nextStep" }]'
+            }
+        ],
+        example: `createComponent('Router', {
+  name: 'Check Input',
+  routes: [{ name: 'success', condition: "\${property.error} = 'false'", target: 'callApi' }],
+  defaultRoute: { name: 'error', target: 'inputErrorMsg' }
+})`
+    },
+    {
+        type: 'HttpCall',
+        displayName: 'Request Reply (HTTP)',
+        description: 'Mid-flow HTTP call (supports throwExceptionOnFailure: false for downstream error-body handling).',
+        requiredProperties: [
+            {
+                name: 'url',
+                type: 'string',
+                description: 'Endpoint URL (supports dynamic expressions like ${property.id})',
+                exampleValue: 'https://api.example.com/items/${property.itemId}'
+            }
+        ],
+        example: `createComponent('HttpCall', {
+  name: 'Call Downstream API',
+  url: 'https://api.example.com/data',
+  method: 'GET',
+  throwExceptionOnFailure: false
+})`
     }
 ];
 

@@ -33,6 +33,7 @@ import { JmsAdapter } from '../model/JmsAdapter';
 import { AmqpAdapter } from '../model/AmqpAdapter';
 import { Router } from '../model/Router';
 import { GroovyScript } from '../model/GroovyScript';
+import { GroovyScriptGenerationOptions, augmentGroovyScriptWithMpl } from '../model/GroovyScriptGenerator';
 import { DataStore } from '../model/DataStore';
 import { Multicast } from '../model/Multicast';
 import { Splitter } from '../model/Splitter';
@@ -118,7 +119,7 @@ const CONTENT_MODIFIER_BODY_TYPES = ['constant', 'expression'];
  */
 const HTTP_CALL_PROPERTIES = [
     'url', 'method', 'authentication', 'credentialName', 'timeout',
-    'allowedRequestHeaders', 'allowedResponseHeaders', 'system', 'channelName'
+    'allowedRequestHeaders', 'allowedResponseHeaders', 'throwExceptionOnFailure', 'system', 'channelName'
 ];
 
 /**
@@ -669,7 +670,7 @@ export function createComponent(type: ComponentType, config: ComponentConfig, id
             if (config.routes && Array.isArray(config.routes)) {
                 for (const route of config.routes) {
                     if (route.condition) {
-                        router.when(route.condition);
+                        router.when(route.condition, route.name);
                         if (route.target) {
                             router.to(route.target);
                         }
@@ -678,18 +679,70 @@ export function createComponent(type: ComponentType, config: ComponentConfig, id
             }
             // Apply default route if provided
             if (config.defaultRoute) {
-                router.otherwise();
+                router.otherwise(config.defaultRoute.name);
                 if (config.defaultRoute.target) {
                     router.to(config.defaultRoute.target);
                 }
             }
             return router;
 
-        case 'GroovyScript':
-            if (!config.scriptName) {
+        case 'GroovyScript': {
+            const {
+                scriptName: rawScriptName,
+                scriptContent,
+                mplCustomHeaders,
+                setHeaders,
+                setProperties,
+                inputValidation,
+                responseProcessing,
+                ...groovyAdditionalProps
+            } = properties;
+
+            const hasGenerationConfig =
+                scriptContent !== undefined ||
+                mplCustomHeaders !== undefined ||
+                setHeaders !== undefined ||
+                setProperties !== undefined ||
+                inputValidation !== undefined ||
+                responseProcessing !== undefined;
+
+            if (!rawScriptName && !hasGenerationConfig) {
                 throw new Error('GroovyScript requires scriptName property');
             }
-            return new GroovyScript(componentName, config.scriptName, properties, id);
+
+            const baseScriptName = rawScriptName
+                ? String(rawScriptName).trim().replace(/^\/?script\//, '')
+                : `${toXmlTechnicalName(id || componentName, 'script')}.groovy`;
+
+            const finalScriptName = baseScriptName.endsWith('.groovy')
+                ? baseScriptName
+                : `${baseScriptName}.groovy`;
+
+            const scriptConfig: GroovyScriptGenerationOptions | undefined = (
+                mplCustomHeaders !== undefined ||
+                setHeaders !== undefined ||
+                setProperties !== undefined ||
+                inputValidation !== undefined ||
+                responseProcessing !== undefined
+            )
+                ? {
+                    mplCustomHeaders,
+                    setHeaders,
+                    setProperties,
+                    inputValidation,
+                    responseProcessing
+                }
+                : undefined;
+
+            return new GroovyScript(
+                componentName,
+                finalScriptName,
+                groovyAdditionalProps,
+                id,
+                scriptConfig,
+                scriptContent !== undefined ? String(scriptContent) : undefined
+            );
+        }
 
         case 'DataStore':
             const operation = config.operation || 'put';
@@ -1370,7 +1423,11 @@ export function fromJson(json: IFlowJson): IFlow {
         }
     }
 
-    // Add resources
+    // Add resources (track Groovy resources so declarative GroovyScript components can auto-register or augment cleanly)
+    const declaredResourceKeys = new Set<string>();
+    const groovyResourcesByName = new Map<string, { resource: GroovyResource; fromJsonResources: boolean; augmented: boolean }>();
+    const usedGroovyNames = new Set<string>();
+
     if (json.resources) {
         // Names of every xsd-type resource actually declared in this JSON --
         // used below to validate a mapping's sourceXsd/targetXsd (if given)
@@ -1387,12 +1444,22 @@ export function fromJson(json: IFlowJson): IFlow {
         );
 
         for (const resDef of json.resources) {
+            const resKey = `${resDef.type}:${resDef.name}`;
+            if (declaredResourceKeys.has(resKey)) {
+                throw new Error(`Duplicate resource "${resDef.type}/${resDef.name}" declared in resources[]`);
+            }
+            declaredResourceKeys.add(resKey);
+
             let resource;
 
             switch (resDef.type) {
-                case 'groovy':
-                    resource = new GroovyResource(resDef.name, resDef.content);
+                case 'groovy': {
+                    const groovyRes = new GroovyResource(resDef.name, resDef.content);
+                    groovyResourcesByName.set(resDef.name, { resource: groovyRes, fromJsonResources: true, augmented: false });
+                    usedGroovyNames.add(resDef.name);
+                    resource = groovyRes;
                     break;
+                }
                 case 'mapping': {
                     const sourceSchema = resolveMappingSchemaRef('sourceXsd', 'sourceRootElement', resDef, declaredXsdNames);
                     const targetSchema = resolveMappingSchemaRef('targetXsd', 'targetRootElement', resDef, declaredXsdNames);
@@ -1410,7 +1477,9 @@ export function fromJson(json: IFlowJson): IFlow {
                     throw new Error(`Unsupported resource type: ${resDef.type}`);
             }
 
-            flow.addResource(resource);
+            if (resDef.type !== 'groovy') {
+                flow.addResource(resource);
+            }
         }
     }
 
@@ -1486,23 +1555,110 @@ export function fromJson(json: IFlowJson): IFlow {
         }
     }
 
+    // Resolve Groovy resources: preserve explicit resources[], augment when
+    // requested, auto-generate when declarative options are used, and prevent
+    // silent filename collisions when multiple GroovyScript steps auto-generate.
+    const nextUniqueGroovyName = (desiredName: string): string => {
+        const base = desiredName.replace(/\.groovy$/, '');
+        const uniqueBase = ensureUniqueTechnicalName(base, new Set(Array.from(usedGroovyNames).map(n => n.replace(/\.groovy$/, ''))));
+        const uniqueFull = `${uniqueBase}.groovy`;
+        usedGroovyNames.add(uniqueFull);
+        return uniqueFull;
+    };
+
+    const allGroovySteps: GroovyScript[] = [
+        ...flow.getComponents(),
+        ...flow.getSubProcesses().flatMap(sp => sp.getComponents()),
+        ...flow.getExceptionSubprocesses().flatMap(ex => ex.getComponents())
+    ].filter((c): c is GroovyScript => c instanceof GroovyScript);
+
+    for (const step of allGroovySteps) {
+        if (!step.hasScriptGenerationConfig()) {
+            continue;
+        }
+        const scriptName = step.getScriptName();
+        const existing = groovyResourcesByName.get(scriptName);
+
+        if (existing) {
+            if (existing.fromJsonResources) {
+                if (step.scriptContent !== undefined) {
+                    throw new Error(
+                        `GroovyScript "${step.id}" specifies inline scriptContent, which conflicts with ` +
+                        `declared resource "${scriptName}" in resources[]`
+                    );
+                }
+                const cfg = step.scriptConfig!;
+                if (cfg.inputValidation || cfg.responseProcessing) {
+                    const uniqueName = nextUniqueGroovyName(scriptName);
+                    step.setScriptName(uniqueName);
+                    const generated = step.generateScript()!;
+                    groovyResourcesByName.set(uniqueName, {
+                        resource: new GroovyResource(uniqueName, generated),
+                        fromJsonResources: false,
+                        augmented: true
+                    });
+                } else if (!existing.augmented) {
+                    const augmentedContent = augmentGroovyScriptWithMpl(existing.resource.getContent(), cfg);
+                    existing.resource = new GroovyResource(existing.resource.name, augmentedContent);
+                    existing.augmented = true;
+                } else {
+                    const uniqueName = nextUniqueGroovyName(scriptName);
+                    step.setScriptName(uniqueName);
+                    const augmentedContent = augmentGroovyScriptWithMpl(existing.resource.getContent(), cfg);
+                    groovyResourcesByName.set(uniqueName, {
+                        resource: new GroovyResource(uniqueName, augmentedContent),
+                        fromJsonResources: false,
+                        augmented: true
+                    });
+                }
+            } else {
+                // Another GroovyScript already auto-generated this filename; disambiguate
+                const uniqueName = nextUniqueGroovyName(scriptName);
+                step.setScriptName(uniqueName);
+                const generated = step.generateScript()!;
+                groovyResourcesByName.set(uniqueName, {
+                    resource: new GroovyResource(uniqueName, generated),
+                    fromJsonResources: false,
+                    augmented: true
+                });
+            }
+        } else {
+            usedGroovyNames.add(scriptName);
+            const generated = step.generateScript()!;
+            groovyResourcesByName.set(scriptName, {
+                resource: new GroovyResource(scriptName, generated),
+                fromJsonResources: false,
+                augmented: true
+            });
+        }
+    }
+
+    for (const entry of groovyResourcesByName.values()) {
+        flow.addResource(entry.resource);
+    }
+
     // Add connections
     if (json.connections) {
         for (const conn of json.connections) {
-            // Handle special cases for StartEvent/EndEvent
-            if (conn.from === 'StartEvent' || conn.to === 'EndEvent') {
-                // These connections are implicit in IFlow model
-                // They will be created by the mapper/compiler
+            const isStartSource = conn.from === 'StartEvent' || (conn.from === 'sender' && !componentMap.has('sender'));
+            const isEndTarget = conn.to === 'EndEvent' || (conn.to === 'receiver' && !componentMap.has('receiver'));
+
+            if (isStartSource) {
+                if (!isEndTarget) {
+                    const toComp = componentMap.get(conn.to);
+                    if (toComp) {
+                        flow.connectFromStart(toComp);
+                    }
+                }
                 continue;
             }
 
-            // Skip sender → component and component → receiver ONLY if they are
-            // implicit flow endpoints (not actual components with those IDs)
-            // Check componentMap to distinguish between:
-            // - "sender"/"receiver" as flow adapters (implicit) → skip
-            // - "sender"/"receiver" as component IDs (explicit) → process normally
-            if ((conn.from === 'sender' && !componentMap.has('sender')) ||
-                (conn.to === 'receiver' && !componentMap.has('receiver'))) {
+            if (isEndTarget) {
+                const fromComp = componentMap.get(conn.from);
+                if (!fromComp) {
+                    throw new Error(`Connection source component not found: ${conn.from}`);
+                }
+                flow.connectToEnd(fromComp);
                 continue;
             }
 

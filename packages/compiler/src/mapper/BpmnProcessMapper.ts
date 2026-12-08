@@ -208,55 +208,104 @@ export class BpmnProcessMapper {
 
         // Map connections to sequence flows
         const connections = flow.getConnections();
+        let nextSeqNum = 3;
+        const nextSeqId = () => `SequenceFlow_${nextSeqNum++}`;
 
-        // Start event to first component
+        // Start event to first component(s), or directly to End if 0 components
         if (components.length > 0) {
-            const firstFlow = new BpmnSequenceFlow(
-                "SequenceFlow_3",
-                "StartEvent_2",
-                components[0].id
-            );
-            process.flows.push(firstFlow);
+            const explicitStarts = flow.getStartTargets();
+            const startTargets = explicitStarts.length > 0 ? explicitStarts : [components[0]];
+            startTargets.forEach(target => {
+                process.flows.push(new BpmnSequenceFlow(
+                    nextSeqId(),
+                    "StartEvent_2",
+                    target.id
+                ));
+            });
         } else {
             // Zero intermediate components (e.g. "sender -> receiver"
             // directly, including "sender -> RFC receiver" -- RFC has no
             // component representation at all, see
-            // ComponentFactory.normalizeRfcComponents()): without this,
-            // StartEvent_2 gets zero outgoing sequence flows and
-            // EndEvent_2 gets zero incoming ones, since the "Last
-            // component to end event" block below is equally gated on
-            // components.length > 0. compileToZip() still succeeds either
-            // way (it only serializes whatever IR it's given), but SAP
-            // rejects the result on import with "Start event should have
-            // an outgoing sequence flow" -- packaging successfully is not
-            // the same as producing a structurally valid .iflw. Connect
-            // Start directly to End so the process graph is always closed.
-            const directFlow = new BpmnSequenceFlow(
-                "SequenceFlow_3",
+            // ComponentFactory.normalizeRfcComponents()): connect Start
+            // directly to End so the process graph is always closed.
+            process.flows.push(new BpmnSequenceFlow(
+                nextSeqId(),
                 "StartEvent_2",
                 "EndEvent_2"
-            );
-            process.flows.push(directFlow);
+            ));
         }
 
         // Component connections
-        // Track route index per gateway for proper metadata assignment
+        // Track used route indices per gateway so target-based matching works
+        // cleanly regardless of connection ordering in the input JSON.
+        const usedRouterRoutes = new Map<string, Set<number>>();
         const gatewayRouteIndex = new Map<string, number>();
 
-        connections.forEach((connection, index) => {
-            const flowId = `SequenceFlow_${index + 4}`;
-            process.flows.push(this.buildSequenceFlow(flowId, connection, gatewayRouteIndex));
+        connections.forEach(connection => {
+            const flowId = nextSeqId();
+            process.flows.push(this.buildSequenceFlow(flowId, connection, gatewayRouteIndex, usedRouterRoutes, flow));
         });
 
-        // Last component to end event
+        // Terminal components / gateways to end event
         if (components.length > 0) {
-            const lastComponent = components[components.length - 1];
-            const lastFlow = new BpmnSequenceFlow(
-                `SequenceFlow_${connections.length + 4}`,
-                lastComponent.id,
-                "EndEvent_2"
-            );
-            process.flows.push(lastFlow);
+            const explicitEndSources = flow.getEndTargets();
+            const isFlowEndTargetName = (target?: string): boolean => {
+                if (!target) return false;
+                if (target === 'EndEvent') return true;
+                if (target === 'receiver' && !flow.resolveCanonicalId('receiver') && !components.some(c => c.id === 'receiver')) {
+                    return true;
+                }
+                return false;
+            };
+
+            const hasRouterEndRoutes = components.some(c => {
+                if (!(c instanceof Router)) return false;
+                const used = usedRouterRoutes.get(c.id) || new Set<number>();
+                return c.getAllRoutes().some((r, idx) => !used.has(idx) && isFlowEndTargetName(r.target));
+            });
+
+            if (explicitEndSources.length > 0 || hasRouterEndRoutes) {
+                explicitEndSources.forEach(source => {
+                    const flowId = nextSeqId();
+                    if (source instanceof Router) {
+                        const routeInfo = this.claimNextRouterRoute(source, r => isFlowEndTargetName(r.target), usedRouterRoutes);
+                        if (routeInfo) {
+                            process.flows.push(this.buildRouterSequenceFlow(flowId, source.id, "EndEvent_2", routeInfo.route, routeInfo.index));
+                            return;
+                        }
+                    }
+                    process.flows.push(new BpmnSequenceFlow(flowId, source.id, "EndEvent_2"));
+                });
+
+                // Emit any remaining Router routes targeting EndEvent/receiver whose
+                // explicit edge was omitted from connections[]
+                components.forEach(c => {
+                    if (!(c instanceof Router)) return;
+                    while (true) {
+                        const routeInfo = this.claimNextRouterRoute(c, r => isFlowEndTargetName(r.target), usedRouterRoutes);
+                        if (!routeInfo) break;
+                        process.flows.push(this.buildRouterSequenceFlow(nextSeqId(), c.id, "EndEvent_2", routeInfo.route, routeInfo.index));
+                    }
+                });
+            } else if (connections.length === 0) {
+                const lastComponent = components[components.length - 1];
+                process.flows.push(new BpmnSequenceFlow(
+                    nextSeqId(),
+                    lastComponent.id,
+                    "EndEvent_2"
+                ));
+            } else {
+                const sourcesWithOutgoing = new Set(connections.map(c => c.from.id));
+                const sinks = components.filter(c => !sourcesWithOutgoing.has(c.id));
+                const endSources = sinks.length > 0 ? sinks : [components[components.length - 1]];
+                endSources.forEach(source => {
+                    process.flows.push(new BpmnSequenceFlow(
+                        nextSeqId(),
+                        source.id,
+                        "EndEvent_2"
+                    ));
+                });
+            }
         }
 
         // Message flow from sender to start event
@@ -476,6 +525,7 @@ export class BpmnProcessMapper {
         // fresh Map), matching how the main process scopes it to its own
         // connections.
         const gatewayRouteIndex = new Map<string, number>();
+        const usedLipRouterRoutes = new Map<string, Set<number>>();
 
         if (components.length > 0) {
             lipProcess.flows.push(new BpmnSequenceFlow(
@@ -486,7 +536,7 @@ export class BpmnProcessMapper {
 
             subprocess.getConnections().forEach(connection => {
                 const flowId = IdGenerator.next("SequenceFlow_LIP");
-                lipProcess.flows.push(this.buildSequenceFlow(flowId, connection, gatewayRouteIndex));
+                lipProcess.flows.push(this.buildSequenceFlow(flowId, connection, gatewayRouteIndex, usedLipRouterRoutes));
             });
 
             const lastComponent = components[components.length - 1];
@@ -539,10 +589,59 @@ export class BpmnProcessMapper {
      *        whichever process's connections are being mapped (main process
      *        or one Local Integration Process) -- pass a fresh Map per scope
      */
+    private claimNextRouterRoute(
+        router: Router,
+        predicate: (route: { condition: string; target?: string; name?: string }) => boolean,
+        usedRouterRoutes: Map<string, Set<number>>
+    ): { route: { condition: string; target?: string; name?: string }; index: number } | undefined {
+        const routes = router.getAllRoutes();
+        let used = usedRouterRoutes.get(router.id);
+        if (!used) {
+            used = new Set<number>();
+            usedRouterRoutes.set(router.id, used);
+        }
+        for (let i = 0; i < routes.length; i++) {
+            if (!used.has(i) && predicate(routes[i])) {
+                used.add(i);
+                return { route: routes[i], index: i };
+            }
+        }
+        return undefined;
+    }
+
+    private buildRouterSequenceFlow(
+        flowId: string,
+        sourceId: string,
+        targetId: string,
+        route: { condition: string; target?: string; name?: string } | undefined,
+        routeIndex: number
+    ): BpmnSequenceFlow {
+        const isDefaultRoute = route && (!route.condition || route.condition === "");
+        const routeName = route?.name || (isDefaultRoute ? "Default" : `Route ${routeIndex + 1}`);
+
+        // Evidence: IPRO_PRODUCT_HTTP.iflw lines 964-1013
+        const routeProperties: Record<string, string> = {
+            expressionType: isDefaultRoute ? "XML" : "NonXML",
+            componentVersion: "1.0",
+            cmdVariantUri: "ctype::FlowstepVariant/cname::GatewayRoute/version::1.0.0"
+        };
+
+        return new BpmnSequenceFlow(
+            flowId,
+            sourceId,
+            targetId,
+            routeName,
+            isDefaultRoute ? undefined : route?.condition,
+            routeProperties
+        );
+    }
+
     private buildSequenceFlow(
         flowId: string,
         connection: Connection,
-        gatewayRouteIndex: Map<string, number>
+        gatewayRouteIndex: Map<string, number>,
+        usedRouterRoutes?: Map<string, Set<number>>,
+        flow?: IFlow
     ): BpmnSequenceFlow {
         const isFromRouter = connection.from instanceof Router;
         const isFromMulticast = connection.from instanceof Multicast;
@@ -552,35 +651,30 @@ export class BpmnProcessMapper {
             const router = connection.from as Router;
             const routes = router.getAllRoutes();
 
-            // Get current route index for this gateway
+            let matched: { route: { condition: string; target?: string; name?: string }; index: number } | undefined;
+            if (usedRouterRoutes) {
+                matched = this.claimNextRouterRoute(
+                    router,
+                    r => {
+                        if (!r.target) return false;
+                        const resolved = flow?.resolveCanonicalId(r.target)?.id;
+                        return resolved === connection.to.id || r.target === connection.to.id;
+                    },
+                    usedRouterRoutes
+                );
+                if (!matched) {
+                    matched = this.claimNextRouterRoute(router, () => true, usedRouterRoutes);
+                }
+            }
+
+            if (matched) {
+                return this.buildRouterSequenceFlow(flowId, connection.from.id, connection.to.id, matched.route, matched.index);
+            }
+
+            // Positional fallback when no route-tracking map is provided
             const currentIndex = gatewayRouteIndex.get(router.id) || 0;
             gatewayRouteIndex.set(router.id, currentIndex + 1);
-
-            // Get the corresponding route (if defined)
-            const route = routes[currentIndex];
-
-            // Determine if this is the default route
-            const isDefaultRoute = route && (!route.condition || route.condition === "");
-
-            // Create route name from condition or use "Default"
-            const routeName = route?.name || (isDefaultRoute ? "Default" : `Route ${currentIndex + 1}`);
-
-            // Create sequence flow with SAP gateway route metadata
-            // Evidence: IPRO_PRODUCT_HTTP.iflw lines 964-1013
-            const routeProperties: Record<string, string> = {
-                expressionType: isDefaultRoute ? "XML" : "NonXML",  // Evidence: SAP line 968, 985
-                componentVersion: "1.0",                              // Evidence: SAP line 972, 989
-                cmdVariantUri: "ctype::FlowstepVariant/cname::GatewayRoute/version::1.0.0"  // Evidence: SAP line 976, 993
-            };
-
-            return new BpmnSequenceFlow(
-                flowId,
-                connection.from.id,
-                connection.to.id,
-                routeName,                                  // Route name attribute
-                isDefaultRoute ? undefined : route?.condition,  // Condition (only for non-default routes)
-                routeProperties                            // SAP metadata
-            );
+            return this.buildRouterSequenceFlow(flowId, connection.from.id, connection.to.id, routes[currentIndex], currentIndex);
         } else if (isFromMulticast) {
             // This is a Multicast branch (parallel gateway) - simple flow, no conditions
             // Evidence: IPRO_SRM_MM_MAIN.iflw lines 1416-1420 (outgoing flows have no conditions)
