@@ -26,7 +26,8 @@
 /**
  * Primary compiler functions - use these for most use cases
  */
-export { compile, compileToZip } from './api/compile';
+export { compile, compileToZip, compileToZipWithReport } from './api/compile';
+export type { CompileOptions, CompileToZipResult } from './api/compile';
 export { validate } from './api/validate';
 export { supportedComponents } from './api/components';
 export { getCapabilities } from './api/capabilities';
@@ -118,6 +119,20 @@ export { IflProperty } from './ir/IflProperty';
  */
 export { IflowSerializer } from './serializer/IflowSerializer';
 export { IflowPackager } from './packager/IflowPackager';
+
+// ============================================================================
+// PUBLIC API - iFlow Auto-Arrange (layout)
+// ============================================================================
+
+/**
+ * Automatic iFlow arrangement. Runs by default at the end of compile/compileToZip;
+ * the functions below expose it for .iflw / .zip files produced elsewhere.
+ * Engine ported from https://github.com/david10ten/cpi-ai-viewer (pure Node, no UI).
+ */
+export { arrangeIflwXml, arrangeIflowZip } from './layout/iflow-arranger';
+export type { ArrangeIflwResult, ArrangeZipResult, IflwLayoutReport, LayoutOptions } from './layout/iflow-arranger';
+export { DEFAULT_LAYOUT_SETTINGS, normalizeSettings } from './layout/iflow-arranger-engine';
+export type { LayoutSettings, LayoutPlanReport } from './layout/iflow-arranger-engine';
 
 // ============================================================================
 // PUBLIC API - Registry Layer

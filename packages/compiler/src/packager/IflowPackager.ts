@@ -3,6 +3,7 @@ import * as path from 'path';
 import { ZipArchive } from 'archiver';
 import { Resource } from '../model/Resource';
 import { ExternalizedParameter } from '../utils/ExternalizedParameters';
+import { arrangeIflowZip, ArrangeZipResult, LayoutOptions } from '../layout/iflow-arranger';
 
 /**
  * IflowPackager - Creates complete CPI artifact
@@ -47,14 +48,19 @@ export class IflowPackager {
      *        parameters.prop/parameters.propdef for SAP to treat them as
      *        actual externalized parameters rather than literal, invalid
      *        values.
+     * @param layout - Auto-arrange settings applied to the finished .iflw inside the ZIP.
+     *        Omitted (or `{}`) = arrange with defaults (receivers above the process).
+     *        `false` = keep the generator's coordinates untouched.
+     * @returns The layout result for the written ZIP, or `null` when layout was disabled.
      */
     async package(
         flowDir: string,
         flowName: string,
         outputZip: string,
         resources?: Resource[],
-        externalizedParameters?: ExternalizedParameter[]
-    ): Promise<void> {
+        externalizedParameters?: ExternalizedParameter[],
+        layout?: LayoutOptions | false
+    ): Promise<ArrangeZipResult | null> {
 
         // Create MANIFEST.MF
         this.createManifest(flowDir, flowName);
@@ -76,7 +82,23 @@ export class IflowPackager {
         // Create ZIP
         await this.createZip(flowDir, outputZip);
 
+        // Auto-arrange the finished .iflw inside the ZIP (only dc:Bounds / di:waypoint change).
+        // Evidence: cpi-ai-viewer src/engine/zip-arranger.js, ported to src/layout/.
+        const layoutResult = layout === false ? null : this.arrangeZip(outputZip, layout ?? {});
+
         console.log(`✅ Generated ${outputZip}`);
+        return layoutResult;
+    }
+
+    private arrangeZip(outputZip: string, layout: LayoutOptions): ArrangeZipResult {
+        const result = arrangeIflowZip(fs.readFileSync(outputZip), layout);
+        if (result.changed) {
+            fs.writeFileSync(outputZip, result.zipBuffer);
+        }
+        for (const warning of result.warnings) {
+            console.warn(`⚠️  ${warning}`);
+        }
+        return result;
     }
 
     private createManifest(flowDir: string, flowName: string): void {

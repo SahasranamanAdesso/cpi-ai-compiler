@@ -96,6 +96,35 @@ const result = validate(flow);
 const components = supportedComponents();
 ```
 
+### Auto-Arrange (diagram layout)
+
+Every `.iflw` and `.zip` the compiler builds is arranged automatically, so the diagram opens
+tidy in SAP Integration Suite: receivers sit above the Integration Process (50 px gap), steps
+do not overlap, and connectors are routed. Only `dc:Bounds` and `di:waypoint` change; every
+other byte of the `.iflw` and all other ZIP entries are kept as generated.
+
+```typescript
+// Default: arranged, receivers above the process
+const zip = await compileToZip(flow);
+
+// Override any layout setting
+const zip2 = await compileToZip(flow, { layout: { receiverPlacement: 'right' } });
+
+// Keep the generator's own coordinates
+const raw = await compileToZip(flow, { layout: false });
+
+// Also get the layout report (per-.iflw status, warnings, skip reason)
+const { zip: arranged, layout } = await compileToZipWithReport(flow);
+
+// Arrange a ZIP or .iflw produced elsewhere
+import { arrangeIflowZip, arrangeIflwXml } from '@cpi-ai/compiler';
+const result = arrangeIflowZip(existingZipBuffer, { stepGap: 80 });
+```
+
+If a diagram cannot be laid out safely (for example a routing loop), the original layout is
+kept and a warning is returned; compilation never fails because of layout. Layout engine
+ported from [cpi-ai-viewer](https://github.com/david10ten/cpi-ai-viewer).
+
 ### Building Flows
 
 ```typescript
