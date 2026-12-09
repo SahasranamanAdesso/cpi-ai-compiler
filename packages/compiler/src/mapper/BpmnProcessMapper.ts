@@ -12,7 +12,7 @@ import { BpmnEdge } from "../ir/BpmnEdge";
 import { ComponentMapper } from "./ComponentMapper";
 import { Component } from "../model/Component";
 import { Connection } from "../model/Connection";
-import { Router } from "../model/Router";
+import { Router, normalizeSapConditionExpression } from "../model/Router";
 import { Multicast } from "../model/Multicast";
 import { JdbcCall } from "../model/JdbcCall";
 import { ProcessDirectCall } from "../model/ProcessDirectCall";
@@ -631,7 +631,7 @@ export class BpmnProcessMapper {
             sourceId,
             targetId,
             routeName,
-            isDefaultRoute ? undefined : route?.condition,
+            isDefaultRoute ? undefined : normalizeSapConditionExpression(route?.condition || ''),
             routeProperties
         );
     }

@@ -1,10 +1,69 @@
 import { Component } from "./Component";
 
 /**
+ * Normalizes JS/Groovy equality operators (`==`, `===`, `!==`) outside quoted
+ * string literals into SAP CPI Simple Expression operators (`=`, `!=`).
+ * SAP Integration Suite Router Non-XML expressions only allow:
+ *   [=, !=, >, >=, <, <=, contains, not, in, regex]
+ */
+export function normalizeSapConditionExpression(condition: string): string {
+    if (!condition) {
+        return condition;
+    }
+
+    let result = '';
+    let quote: "'" | '"' | null = null;
+    let i = 0;
+    while (i < condition.length) {
+        const ch = condition[i];
+        if (quote !== null) {
+            result += ch;
+            if (ch === '\\' && i + 1 < condition.length) {
+                result += condition[i + 1];
+                i += 2;
+                continue;
+            }
+            if (ch === quote) {
+                quote = null;
+            }
+            i += 1;
+            continue;
+        }
+
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            result += ch;
+            i += 1;
+            continue;
+        }
+
+        if (condition.startsWith('===', i)) {
+            result += '=';
+            i += 3;
+            continue;
+        }
+        if (condition.startsWith('!==', i)) {
+            result += '!=';
+            i += 3;
+            continue;
+        }
+        if (condition.startsWith('==', i)) {
+            result += '=';
+            i += 2;
+            continue;
+        }
+
+        result += ch;
+        i += 1;
+    }
+    return result;
+}
+
+/**
  * Route - Represents a single routing path with a condition
  *
  * Each route defines:
- * - condition: The routing expression (e.g., "${header.type} == 'A'")
+ * - condition: The SAP Simple Expression routing condition (e.g., "${header.type} = 'A'")
  * - target: The next component ID to route to
  * - name: Optional human-readable name for this route
  */
@@ -96,7 +155,7 @@ export class Router extends Component {
     /**
      * Adds a conditional route
      *
-     * @param condition - Routing expression (e.g., "${header.Country} == 'IN'")
+     * @param condition - SAP Simple Expression routing condition (e.g., "${header.Country} = 'IN'")
      * @param name - Optional display name for the route (e.g., "success")
      * @returns This router instance for method chaining
      */
@@ -104,8 +163,9 @@ export class Router extends Component {
         // Finalize any pending route
         this.finalizePendingRoute();
 
-        // Start building new route
-        this.currentRouteBuilder = name !== undefined ? { condition, name } : { condition };
+        // Normalize `==`/`===`/`!==` outside string literals to SAP CPI `=`/`!=`
+        const normalized = normalizeSapConditionExpression(condition);
+        this.currentRouteBuilder = name !== undefined ? { condition: normalized, name } : { condition: normalized };
         return this;
     }
 

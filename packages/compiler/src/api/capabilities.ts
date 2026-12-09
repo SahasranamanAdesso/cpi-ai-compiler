@@ -107,7 +107,7 @@ const COMPONENT_REQUIREMENTS: Record<ComponentType, { required: string[]; option
         required: [],
         optional: {
             'name': 'Display name for the component',
-            'routes': 'Array of routing conditions and targets - each route must have {condition, target, name?}. `target` may be a component id, "EndEvent", or "receiver".',
+            'routes': 'Array of routing conditions and targets - each route must have {condition, target, name?}. Use SAP single "=" syntax (e.g. "${property.error} = \'true\'", NEVER "=="). `target` may be a component id, "EndEvent", or "receiver".',
             'defaultRoute': 'Default route when no condition matches - must have {target, name?}'
         },
         example: {
@@ -118,7 +118,7 @@ const COMPONENT_REQUIREMENTS: Record<ComponentType, { required: string[]; option
             ],
             defaultRoute: { name: 'error', target: 'inputErrorResponse' }
         },
-        notes: 'CRITICAL: Router requires BOTH routes configuration AND corresponding connections. For each route targeting a component (including defaultRoute), you MUST add a connection from the router ID to the route target. Routes targeting "EndEvent" or "receiver" do not require a component target (and explicit connections to "EndEvent"/"receiver" are also supported for multi-branch error/success endings). Validation error RT-003 occurs when a component target is missing a connection. Minimum 2 routes required (at least 1 conditional route + 1 default route).'
+        notes: 'CRITICAL: Router requires BOTH routes configuration AND corresponding connections. For each route targeting a component (including defaultRoute), you MUST add a connection from the router ID to the route target. Use SAP Simple Expression "=" (or !=, >, >=, <, <=, contains, not, in, regex), never "==". Routes targeting "EndEvent" or "receiver" do not require a component target (and explicit connections to "EndEvent"/"receiver" are also supported for multi-branch error/success endings). Validation error RT-003 occurs when a component target is missing a connection. Minimum 2 routes required (at least 1 conditional route + 1 default route).'
     },
     'GroovyScript': {
         required: ['scriptName'],

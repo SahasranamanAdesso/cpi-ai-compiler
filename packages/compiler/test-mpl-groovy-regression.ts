@@ -658,6 +658,47 @@ async function main(): Promise<void> {
     });
     assert(exprCalcScript.includes('computedFields["totalCost"] = leftDec.multiply(rightDec, MathContext.DECIMAL128)'), 'binary expression calculation parses into BigDecimal multiply');
 
+    // ------------------------------------------------------------------
+    // 9. SAP CPI Router condition normalization (`==`/`===`/`!==` -> `=`/`!=`)
+    //    SAP tenant deploy fails with:
+    //    "Token '==' not supported ... Expected tokens: [=, !=, >, >=, <, <=, contains, not, in, regex]"
+    // ------------------------------------------------------------------
+    console.log('\n[9] SAP CPI Router condition normalization');
+    const eqFlow = fromJson({
+        name: 'RouterConditionEqTest',
+        sender: { type: 'HTTPS', config: { address: '/eq-test' } },
+        components: [
+            {
+                id: 'r1',
+                type: 'Router',
+                config: {
+                    name: 'Check Operators',
+                    routes: [
+                        { name: 'err', condition: "${property.error} == 'true'", target: 'errStep' },
+                        { name: 'strict', condition: "${header.flag} === 'YES' && ${property.note} !== 'a == b'", target: 'okStep' }
+                    ],
+                    defaultRoute: { name: 'def', target: 'EndEvent' }
+                }
+            },
+            { id: 'errStep', type: 'ContentModifier', config: { name: 'Err' } },
+            { id: 'okStep', type: 'ContentModifier', config: { name: 'Ok' } }
+        ],
+        connections: [
+            { from: 'sender', to: 'r1' },
+            { from: 'r1', to: 'errStep' },
+            { from: 'r1', to: 'okStep' },
+            { from: 'r1', to: 'EndEvent' },
+            { from: 'errStep', to: 'EndEvent' },
+            { from: 'okStep', to: 'EndEvent' }
+        ]
+    });
+    const eqZip = await compileToZip(eqFlow);
+    const eqIflw = (readZipEntry(eqZip, 'src/main/resources/scenarioflows/integrationflow/RouterConditionEqTest.iflw') || Buffer.from('')).toString('utf8');
+    assert(eqIflw.includes("${property.error} = &apos;true&apos;"), 'Router == outside quotes normalized to single =');
+    assert(eqIflw.includes("${header.flag} = &apos;YES&apos;"), 'Router === normalized to single =');
+    assert(eqIflw.includes("${property.note} != &apos;a == b&apos;"), 'Router !== normalized to != while preserving == inside quoted literal');
+    assert(!eqIflw.includes("${property.error} == "), 'Raw == not emitted in SAP conditionExpression');
+
     console.log(`\n=== ${failures === 0 ? 'ALL TESTS PASSED' : `${failures} FAILURE(S)`} ===`);
     process.exit(failures === 0 ? 0 : 1);
 }
